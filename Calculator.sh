@@ -4,11 +4,12 @@
 FORMAT="normal" # normal, sci_e, sci_pow
 PRECISION=4
 ANGLE_MODE="deg" # deg, rad, grad
-ANGLE_UNIT="deg" # deg, rad, grad
 UNIT_SYSTEM="metric" # metric, imperial
 LAST_RESULT=0
 COUNT=0
-HISTORY_FILE=".valty_history"
+HISTORY_FILE="${VALTY_HISTORY_FILE:-.valty_history}"
+SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[[ "$SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR="."
 
 # Input/Output Settings
 INPUT_MODE="MathI" # MathI, Math0, LineI, Line0
@@ -51,8 +52,6 @@ VARIABLES[y]=0
 VARIABLES[M]=0
 
 set -o pipefail # Better error handling in pipes
-touch "$HISTORY_FILE" && chmod 600 "$HISTORY_FILE"
-# Note: History file is preserved between sessions for user convenience
 
 # --- Color Definitions ---
 RED='\033[1;31m'
@@ -67,9 +66,36 @@ NC='\033[0m' # No Color
  
 # --- Helper Functions ---
 is_num() {
-    [[ "$1" =~ ^-?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$ ]]
+    [[ "$1" =~ ^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ]]
 }
 
+check_dependencies() {
+    local missing=()
+    local dependency
+    for dependency in awk sed tail tr sort seq clear sleep rm chmod; do
+        command -v "$dependency" >/dev/null 2>&1 || missing+=("$dependency")
+    done
+    if ((${#missing[@]})); then
+        printf 'ERR: Missing required command(s): %s\n' "${missing[*]}" >&2
+        return 1
+    fi
+}
+
+initialize_history() {
+    local previous_umask
+    previous_umask=$(umask)
+    umask 077
+    if ! : >> "$HISTORY_FILE"; then
+        umask "$previous_umask"
+        printf 'ERR: Cannot open history file: %s\n' "$HISTORY_FILE" >&2
+        return 1
+    fi
+    umask "$previous_umask"
+    chmod 600 "$HISTORY_FILE" || {
+        printf 'ERR: Cannot secure history file: %s\n' "$HISTORY_FILE" >&2
+        return 1
+    }
+}
 
 # --- Startup Sequence ---
 startup() {
@@ -127,192 +153,171 @@ show_header() {
     echo -e "  ${MAGENTA}────────────────────────────────────────────────${NC}"
 }
 
+evaluate_expression() {
+    local expression=$1
+    local evaluator="$SCRIPT_DIR/calculator_eval.awk"
+    local args=(-v "angle_mode=$ANGLE_MODE" -v "answer=$LAST_RESULT")
+    local variable
+    for variable in A B C D E F x y M; do
+        args+=(-v "var_${variable}=${VARIABLES[$variable]}")
+    done
+    LC_NUMERIC=C awk "${args[@]}" -f "$evaluator" <<< "$expression"
+}
+
 # --- Formatting Function ---
 format_result() {
     local val=$1
-    
-    # Handle Math Errors (Inf, NaN)
+    local result=""
+    local output_style="fixed"
+
     if [[ "${val,,}" =~ (nan|inf) ]]; then
         echo -e "${RED}ERR: MATH ERROR${NC}"
-        return
+        return 1
     fi
 
-    if [[ "$FORMAT" == "sci_e" ]]; then
-        printf "%.${PRECISION}e" "$val"
-    elif [[ "$FORMAT" == "sci_pow" ]]; then
-        # Convert 1.23e+02 to 1.23 * 10^2
-        local raw=$(printf "%.${PRECISION}e" "$val")
-        local base=$(echo "$raw" | cut -d'e' -f1)
-        local exp_raw=$(echo "$raw" | cut -d'e' -f2)
-        # Use awk to safely convert exponent to integer
-        local exp=$(awk "BEGIN { print $exp_raw + 0 }")
-        [[ "$exp" == "0" ]] && echo "$base" || echo "$base * 10^$exp"
-    else
-        # Normal mode: use %f (true decimal places), not %g (significant figures).
-        # Auto-switch to scientific for very large (>=1e15) or very small (<1e-4) values.
-        # This handles the user's request for up to 10^100 by formatting as scientific.
-        local abs_val=$(awk "BEGIN { v=$val; print (v<0)?-v:v }")
-        local use_sci=$(awk "BEGIN { v=$abs_val; print (v!=0 && (v>=1e15||v<1e-4))?1:0 }")
-        if [[ "$use_sci" == "1" ]]; then
-            printf "%.${PRECISION}e" "$val" | sed 's/e+0*/e+/; s/e-0*/e-/'
-        else
-            # Ensure zero is just "0"
-            if (( $(awk "BEGIN { print ($abs_val == 0) }") )); then
-                echo "0"
-            else
-                printf "%.${PRECISION}f" "$val" | sed 's/\.\{0,1\}0*$//'
+    case "$NUM_FORMAT" in
+        Fix) output_style="fixed" ;;
+        Sci) output_style="scientific" ;;
+        *)
+            case "$FORMAT" in
+                sci_e) output_style="scientific" ;;
+                sci_pow) output_style="scientific-power" ;;
+                *)
+                    local use_scientific
+                    use_scientific=$(awk -v value="$val" 'BEGIN {
+                        absolute = value < 0 ? -value : value
+                        print absolute != 0 && (absolute >= 1e15 || absolute < 1e-4)
+                    }')
+                    [[ "$use_scientific" == "1" ]] && output_style="scientific"
+                    ;;
+            esac
+            ;;
+    esac
+
+    case "$output_style" in
+        scientific|scientific-power)
+            LC_NUMERIC=C printf -v result "%.*e" "$PRECISION" "$val"
+            if [[ "$output_style" == "scientific-power" ]]; then
+                local mantissa=${result%%e*}
+                local exponent=${result#*e}
+                local exponent_sign=${exponent:0:1}
+                local exponent_digits=${exponent:1}
+                while [[ ${#exponent_digits} -gt 1 && "${exponent_digits:0:1}" == "0" ]]; do
+                    exponent_digits=${exponent_digits:1}
+                done
+                [[ "$exponent_sign" == "-" ]] && exponent_digits="-$exponent_digits"
+                if [[ "$exponent_digits" == "0" || "$exponent_digits" == "-0" ]]; then
+                    result=$mantissa
+                else
+                    result="$mantissa * 10^$exponent_digits"
+                fi
             fi
-        fi
+            ;;
+        *)
+            LC_NUMERIC=C printf -v result "%.*f" "$PRECISION" "$val"
+            if [[ "$NUM_FORMAT" != "Fix" ]]; then
+                while [[ "$result" == *0 ]]; do result=${result%0}; done
+                [[ "$result" == *"." ]] && result=${result%.}
+                [[ "$result" == "-0" ]] && result="0"
+            fi
+            ;;
+    esac
+
+    local suffix=""
+    local body=$result
+    if [[ "$result" == *" * 10^"* ]]; then
+        body=${result%% * 10^*}
+        suffix=" * 10^${result##*10^}"
+    elif [[ "$result" == *e* ]]; then
+        body=${result%%e*}
+        suffix="e${result#*e}"
     fi
+
+    local integer=$body
+    local fraction=""
+    local sign=""
+    if [[ "$integer" == -* ]]; then
+        sign="-"
+        integer=${integer#-}
+    elif [[ "$integer" == +* ]]; then
+        sign="+"
+        integer=${integer#+}
+    fi
+    if [[ "$integer" == *.* ]]; then
+        fraction=${integer#*.}
+        integer=${integer%%.*}
+    fi
+    if [[ "$DIGIT_SEP" == "on" && "$integer" =~ ^[0-9]+$ ]]; then
+        local separator=","
+        [[ "$DECIMAL_MARK" == "comma" ]] && separator="."
+        local grouped=""
+        while ((${#integer} > 3)); do
+            grouped="$separator${integer: -3}$grouped"
+            integer=${integer:0:${#integer}-3}
+        done
+        integer+="$grouped"
+    fi
+    result="$sign$integer"
+    if [[ "$body" == *.* ]]; then
+        local decimal_mark="."
+        [[ "$DECIMAL_MARK" == "comma" ]] && decimal_mark=","
+        result+="$decimal_mark$fraction"
+    fi
+    printf '%s%s' "$result" "$suffix"
 }
 
 # --- Calculation Logic ---
 calculate() {
-    local expr="$1"
+    local expr=$1
     local raw_result=""
-    
-    # 0. Expression Length Limit (Performance & Stability)
+
     if [[ ${#expr} -gt 1000 ]]; then
         echo -e "${RED}ERR: EXPRESSION TOO LONG (MAX 1000 CHARS)${NC}"
         return 1
     fi
-
-    # 1. Security: Strict input sanitization to prevent command injection
-forbidden_pattern='[\$`{}\[\];&\\!<> ]'
-if [[ "$expr" =~ $forbidden_pattern ]]; then
-    echo -e "${RED}ERR: SECURITY VIOLATION - ILLEGAL CHARACTERS DETECTED${NC}"
-    echo -e "${YELLOW}Tip: Only use standard math symbols and functions.${NC}"
-    return 1
-fi
-
-    # 2. Expand shorthand and Unit Suffixes
-    # IMPORTANT: Multi-char suffixes (km, cm, mm, kg) must be listed BEFORE
-    # single-char ones (k, c, m) so that sed matches the longer token first.
-    expr=$(echo "$expr" | sed -E \
-        -e 's/(sin|cos|tan|exp|ln|log|sqrt)([a-zA-Z0-9.]+)/\1(\2)/g' \
-        -e 's/([0-9.]+)km\b/\(\1*1000\)/g' -e 's/([0-9.]+)cm\b/\(\1\/100\)/g' -e 's/([0-9.]+)mm\b/\(\1\/1000\)/g' \
-        -e 's/([0-9.]+)kg\b/\(\1*1000\)/g' -e 's/([0-9.]+)ton\b/\(\1*10^6\)/g' \
-        -e 's/([0-9.]+)T\b/\(\1*10^12\)/g' -e 's/([0-9.]+)G\b/\(\1*10^9\)/g' -e 's/([0-9.]+)M\b/\(\1*10^6\)/g' \
-        -e 's/([0-9.]+)k\b/\(\1*1000\)/g' -e 's/([0-9.]+)c\b/\(\1\/100\)/g' -e 's/([0-9.]+)m\b/\(\1\/1000\)/g' \
-        -e 's/([0-9.]+)u\b/\(\1*10^-6\)/g' -e 's/([0-9.]+)n\b/\(\1*10^-9\)/g' -e 's/([0-9.]+)p\b/\(\1*10^-12\)/g' -e 's/([0-9.]+)f\b/\(\1*10^-15\)/g')
-
-    # 3. Implicit Multiplication Support
-    # Fix: closing-opening paren must produce )*(  not )*( with a space
-    expr=$(echo "$expr" | sed -E \
-        -e 's/([0-9.]+)\(/\1*(/g' -e 's/\)([0-9.]+)/)*\1/g' -e 's/\)\(/)*(/g' \
-        -e 's/([0-9.]+)(pi|ans|sin|cos|tan|ln|log|exp|sqrt)/\1*\2/g')
-
-    # 4. Handle Constants (Curriculum Accurate + Extended Scientific)
-    local PI_VAL="3.14159265358979323846"
-    expr=$(echo "$expr" | sed -E \
-        -e "s/\bpi\b/$PI_VAL/g" -e 's/\be\b/2.71828182845905/g' \
-        -e 's/\bc\b/(2.99792458*10^8)/g' -e 's/\bG\b/(6.67430*10^-11)/g' \
-        -e 's/\bh\b/(6.62607015*10^-34)/g' -e 's/\bqe\b/(1.602176634*10^-19)/g' \
-        -e 's/\bNa\b/(6.02214076*10^23)/g' -e 's/\bkb\b/(1.380649*10^-23)/g' \
-        -e 's/\bmu0\b/(1.25663706212*10^-6)/g' -e 's/\beps0\b/(8.8541878128*10^-12)/g' \
-        -e 's/\bme\b/(9.1093837015*10^-31)/g' -e 's/\bmp\b/(1.67262192369*10^-27)/g' \
-        -e 's/\bmn\b/(1.67492749804*10^-27)/g' -e 's/\bR\b/(8.314462618)/g' \
-        -e 's/\bF\b/(96485.33212)/g' -e 's/\bstefan\b/(5.670374419*10^-8)/g' \
-        -e 's/\brydberg\b/(1.0973731568160*10^7)/g' -e 's/\bbohr\b/(5.29177210903*10^-11)/g' \
-        -e 's/\bg0\b/(9.80665)/g' -e 's/\batm\b/(1.01325*10^5)/g' \
-        -e 's/\bRy\b/(2.1798723611035*10^-18)/g' -e 's/\blambda_c\b/(2.42631023867*10^-12)/g')
-
-    # 5. Replace 'ans' with the last result
-    expr=${expr//ans/"$LAST_RESULT"}
-
-    # 6. Handle Degree Conversion
-    if [[ "$ANGLE_MODE" == "deg" ]]; then
-        # Domain Check: tan(90), tan(270), etc.
-        # Use awk for the modulo check (not $(()) which cannot handle floats).
-        local tan_regex='tan\(\(([^\)]+)\)\)'
-        if [[ "$expr" =~ $tan_regex ]]; then
-            local angle=$(awk "BEGIN { print ${BASH_REMATCH[1]} }" 2>/dev/null)
-            if is_num "$angle"; then
-                local check=$(awk "BEGIN { diff = ($angle - 90) % 180; print (diff < 0.0001 && diff > -0.0001) ? 1 : 0 }")
-                if [[ "$check" == "1" ]]; then
-                    echo -e "${RED}ERR: TAN UNDEFINED AT ${angle}°${NC}"
-                    return 1
-                fi
-            fi
-        fi
-        expr=$(echo "$expr" | sed -E \
-            -e "s/sin\(([^)]+)\)/SIN((\1)*${PI_VAL}\/180)/g" \
-            -e "s/cos\(([^)]+)\)/COS((\1)*${PI_VAL}\/180)/g" \
-            -e "s/tan\(([^)]+)\)/TAN((\1)*${PI_VAL}\/180)/g")
-    else
-        expr=$(echo "$expr" | sed -E -e 's/sin\(([^)]+)\)/SIN(\1)/g' -e 's/cos\(([^)]+)\)/COS(\1)/g' -e 's/tan\(([^)]+)\)/TAN(\1)/g')
+    if [[ "$expr" =~ [^[:space:]a-zA-Z0-9_.+*/^(),-] ]]; then
+        echo -e "${RED}ERR: INVALID CHARACTER IN EXPRESSION${NC}"
+        echo -e "${YELLOW}Tip: Use numbers, math operators, constants, and supported functions only.${NC}"
+        return 1
     fi
-
-    # 7. Domain Validation for Log/Ln (checked on the original user input before sed transforms it)
-    # We match the original $1 argument so the pattern still contains ln/log/sqrt keywords.
-    if [[ "$1" =~ (ln|sqrt)\((-?[0-9.eE+]+)\) ]]; then
-        local func="${BASH_REMATCH[1]}"
-        local raw_v="${BASH_REMATCH[2]}"
-        if is_num "$raw_v"; then
-            if [[ "$func" == "ln" ]] && (( $(awk "BEGIN { print ($raw_v <= 0) }") )); then
-                echo -e "${RED}ERR: ln UNDEFINED FOR VALUES <= 0${NC}"
-                return 1
-            elif [[ "$func" == "sqrt" ]] && (( $(awk "BEGIN { print ($raw_v < 0) }") )); then
-                echo -e "${RED}ERR: SQRT OF NEGATIVE NUMBER${NC}"
-                return 1
-            fi
-        fi
+    if [[ ! -r "$SCRIPT_DIR/calculator_eval.awk" ]]; then
+        echo -e "${RED}ERR: CALCULATOR EVALUATOR NOT FOUND${NC}"
+        return 1
     fi
-
-    # 8. Handle 'v' root, 'exp', and 'log' functions
-    expr=$(echo "$expr" | sed -E \
-        -e 's/([0-9.eE+-]+) v ([0-9.eE+-]+)/ROOT(\1,\2)/g' \
-        -e 's/exp\(([^)]+)\)/EXP(\1)/g' -e 's/ln\(([^)]+)\)/LN(\1)/g' \
-        -e 's/log\(([^,]+),([^)]+)\)/LOGB(\1,\2)/g' -e 's/log\(([^,)]+)\)/LOG10(\1)/g')
-
-    # 9. Execute with BC or AWK
-    if command -v bc >/dev/null 2>&1; then
-        local bc_expr=$(echo "$expr" | sed -E \
-            -e 's/([0-9.eE+-]+)\^([0-9.eE+-]+)/e(l(\1)*(\2))/g' \
-            -e 's/SIN\(/s(/g' -e 's/COS\(/c(/g' -e 's/TAN\(([^)]+)\)/(s(\1)\/c(\1))/g' \
-            -e 's/ROOT\(([^,]+),([^)]+)\)/e(l(\1)\/\2)/g' -e 's/EXP\(([^)]+)\)/e(\1)/g' \
-            -e 's/LN\(([^)]+)\)/l(\1)/g' -e 's/LOGB\(([^,]+),([^)]+)\)/(l(\2)\/l(\1))/g' \
-            -e 's/LOG10\(([^)]+)\)/(l(\1)\/l(10))/g')
-        raw_result=$(echo "scale=20; $bc_expr" | bc -l 2>/dev/null)
-    elif command -v awk >/dev/null 2>&1; then
-        local awk_expr=$(echo "$expr" | sed -E \
-            -e 's/SIN\(/sin(/g' -e 's/COS\(/cos(/g' -e 's/TAN\(([^)]+)\)/(sin(\1)\/cos(\1))/g' \
-            -e 's/ROOT\(([^,]+),([^)]+)\)/(\1^(1\/\2))/g' -e 's/EXP\(/exp(/g' \
-            -e 's/LN\(([^)]+)\)/log(\1)/g' -e 's/LOGB\(([^,]+),([^)]+)\)/(log(\2)\/log(\1))/g' \
-            -e 's/LOG10\(([^)]+)\)/(log(\1)\/log(10))/g')
-        raw_result=$(awk "BEGIN { printf \"%.15g\", $awk_expr }" 2>/dev/null)
-    fi
-
-    if [[ -z "$raw_result" ]]; then
-        echo -e "${RED}ERR: INVALID EXPRESSION${NC}"
-        echo -e "${YELLOW}Tips:${NC}"
-        if [[ "$1" =~ /0 ]]; then
-            echo -e "  ${CYAN}•${NC} Division by zero is undefined."
-        elif [[ "$1" =~ \(\) ]]; then
-            echo -e "  ${CYAN}•${NC} Empty parentheses are not allowed."
-        else
-            echo -e "  ${CYAN}•${NC} Check for missing operators (e.g., use '5 * x' or '5x')."
-            echo -e "  ${CYAN}•${NC} Ensure parentheses are balanced."
-            echo -e "  ${CYAN}•${NC} Scientific notation: Use '1e10' or '1e-10' (max 10^100)."
-        fi
+    if ! raw_result=$(evaluate_expression "$expr" 2>/dev/null); then
+        case "$raw_result" in
+            ERROR:DIVISION_BY_ZERO) echo -e "${RED}ERR: DIVISION BY ZERO${NC}" ;;
+            ERROR:DOMAIN) echo -e "${RED}ERR: VALUE OUTSIDE FUNCTION DOMAIN${NC}" ;;
+            ERROR:TAN_UNDEFINED) echo -e "${RED}ERR: TAN UNDEFINED AT THIS ANGLE${NC}" ;;
+            ERROR:UNKNOWN_IDENTIFIER) echo -e "${RED}ERR: UNKNOWN CONSTANT OR VARIABLE${NC}" ;;
+            ERROR:OVERFLOW) echo -e "${RED}ERR: RESULT OUT OF RANGE${NC}" ;;
+            *) echo -e "${RED}ERR: INVALID EXPRESSION${NC}" ;;
+        esac
+        echo -e "${YELLOW}Check operator placement, parentheses, and function arguments.${NC}"
         return 1
     fi
 
-    local final_result=$(format_result "$raw_result")
-    LAST_RESULT="$raw_result"
-    ((COUNT++))
+    local final_result
+    final_result=$(format_result "$raw_result") || return 1
+    LAST_RESULT=$raw_result
+    COUNT=$((COUNT + 1))
 
-    # Log to history
-    echo "$1 = $final_result" >> "$HISTORY_FILE"
+    if ! printf '%s = %s\n' "$expr" "$final_result" >> "$HISTORY_FILE"; then
+        echo -e "${RED}ERR: COULD NOT WRITE CALCULATION HISTORY${NC}"
+        return 1
+    fi
 
-    echo -e "  ${MAGENTA}╔══════════════════════════════════════════════╗${NC}"
-    echo -ne "  ${MAGENTA}║${GREEN} Result: ${WHITE}$final_result" 
-    # Dynamic padding for the box
-    local line=" Result: $final_result"
-    local pad=$((46 - ${#line}))
-    (( pad < 0 )) && pad=0
-    printf "%${pad}s${MAGENTA}║${NC}${GRAY}█${NC}\n" ""
-    echo -e "  ${MAGENTA}╚══════════════════════════════════════════════╝${NC}${GRAY}█${NC}"
+    if [[ "$MULTILINE_FONT" == "small" ]]; then
+        echo -e "  ${GREEN}Result: ${WHITE}$final_result${NC}"
+    else
+        echo -e "  ${MAGENTA}╔══════════════════════════════════════════════╗${NC}"
+        echo -ne "  ${MAGENTA}║${GREEN} Result: ${WHITE}$final_result"
+        local line=" Result: $final_result"
+        local pad=$((46 - ${#line}))
+        (( pad < 0 )) && pad=0
+        printf "%${pad}s${MAGENTA}║${NC}${GRAY}█${NC}\n" ""
+        echo -e "  ${MAGENTA}╚══════════════════════════════════════════════╝${NC}${GRAY}█${NC}"
+    fi
     echo -e "   ${GRAY}▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀${NC}"
 }
 
@@ -385,13 +390,17 @@ nested_conv_engine() {
         local res=$(awk "BEGIN { printf \"%.15g\", (($val * ${factors[$f_idx]} + $o_from) - $o_to) / ${factors[$t_idx]} }")
         local final=$(format_result "$res")
 
-        echo -e "\n  ${MAGENTA}╔══════════════════════════════════════════════╗${NC}"
-        echo -ne "  ${MAGENTA}║${GREEN} Result: ${WHITE}$val_in ${names[$f_idx]} = $final ${names[$t_idx]}"
-        local line=" Result: $val_in ${names[$f_idx]} = $final ${names[$t_idx]}"
-        local pad=$((46 - ${#line}))
-        (( pad < 0 )) && pad=0
-        printf "%${pad}s${MAGENTA}║${NC}${GRAY}█${NC}\n" ""
-        echo -e "  ${MAGENTA}╚══════════════════════════════════════════════╝${NC}${GRAY}█${NC}"
+        if [[ "$MULTILINE_FONT" == "small" ]]; then
+            echo -e "\n  ${GREEN}Result: ${WHITE}$val_in ${names[$f_idx]} = $final ${names[$t_idx]}${NC}"
+        else
+            echo -e "\n  ${MAGENTA}╔══════════════════════════════════════════════╗${NC}"
+            echo -ne "  ${MAGENTA}║${GREEN} Result: ${WHITE}$val_in ${names[$f_idx]} = $final ${names[$t_idx]}"
+            local line=" Result: $val_in ${names[$f_idx]} = $final ${names[$t_idx]}"
+            local pad=$((46 - ${#line}))
+            (( pad < 0 )) && pad=0
+            printf "%${pad}s${MAGENTA}║${NC}${GRAY}█${NC}\n" ""
+            echo -e "  ${MAGENTA}╚══════════════════════════════════════════════╝${NC}${GRAY}█${NC}"
+        fi
         
         echo "Conv: $val_in ${names[$f_idx]} -> $final ${names[$t_idx]}" >> "$HISTORY_FILE"
         
@@ -621,13 +630,17 @@ conv_time_area() {
 display_physics_res() {
     local label=$1; local value=$2; local unit=$3
     local final=$(format_result "$value")
-    echo -e "\n  ${MAGENTA}╔══════════════════════════════════════════════╗${NC}"
-    echo -ne "  ${MAGENTA}║${GREEN} ${label}: ${WHITE}$final $unit"
-    local line=" ${label}: $final $unit"
-    local pad=$((46 - ${#line}))
-    (( pad < 0 )) && pad=0
-    printf "%${pad}s${MAGENTA}║${NC}${GRAY}█${NC}\n" ""
-    echo -e "  ${MAGENTA}╚══════════════════════════════════════════════╝${NC}${GRAY}█${NC}"
+    if [[ "$MULTILINE_FONT" == "small" ]]; then
+        echo -e "\n  ${GREEN}${label}: ${WHITE}$final $unit${NC}"
+    else
+        echo -e "\n  ${MAGENTA}╔══════════════════════════════════════════════╗${NC}"
+        echo -ne "  ${MAGENTA}║${GREEN} ${label}: ${WHITE}$final $unit"
+        local line=" ${label}: $final $unit"
+        local pad=$((46 - ${#line}))
+        (( pad < 0 )) && pad=0
+        printf "%${pad}s${MAGENTA}║${NC}${GRAY}█${NC}\n" ""
+        echo -e "  ${MAGENTA}╚══════════════════════════════════════════════╝${NC}${GRAY}█${NC}"
+    fi
     echo "Physics Solve: $label = $final $unit" >> "$HISTORY_FILE"
 }
 
@@ -1131,6 +1144,8 @@ show_manual() {
             echo -e " ${WHITE}OPERATORS:${NC} +, -, *, /, ^ (power), v (root)"
             echo -e " ${WHITE}FUNCTIONS:${NC} sin, cos, tan, ln, log, exp"
             echo -e " ${GRAY}Example: 'sin30 + sqrt(16)' -> 4.5${NC}"
+            echo -e " ${GRAY}Implicit: 2pi, 2(3+4), 2sin30; powers: 1e-3${NC}"
+            echo -e " ${GRAY}Supports nested functions and odd roots of negatives.${NC}"
             echo -e "${CYAN}╟──────────────────────────────────────────╢${NC}"
             echo -e " ${WHITE}CONSTANTS (Curriculum Accurate):${NC}"
             echo -e "  ${MAGENTA}pi${NC} : 3.1415...     ${MAGENTA}e${NC} : 2.7182..."
@@ -1191,6 +1206,8 @@ show_manual() {
             echo -e "${GRAY}╠══════════════════════════════════════════╣${NC}"
             echo -e " ${WHITE}[s] Settings:${NC} Toggle format, precision,"
             echo -e "               angle mode, and systems."
+            echo -e "               Fix/Sci/Norm, decimal mark, grouping,"
+            echo -e "               and boxed/compact result display."
             echo -e " ${WHITE}[y] History:${NC}  Last 10 results are logged."
             echo -e " ${WHITE}[l] Refresh:${NC}  Clear screen/Restores header."
             echo -e " ${WHITE}[q] Shutdown:${NC} Safely exit the OS."
@@ -1882,7 +1899,7 @@ settings_menu() {
         echo -e "${WHITE}  ── Display ───────────────────────────────────────  ${NC}"
         echo -e "${WHITE}  [A] Decimal Mark:    ${CYAN}${DECIMAL_MARK^^}${NC}"
         echo -e "${WHITE}  [B] Digit Separator: ${CYAN}${DIGIT_SEP^^}${NC}"
-        echo -e "${WHITE}  [C] MultiLine Font:  ${CYAN}${MULTILINE_FONT^^}${NC}"
+        echo -e "${WHITE}  [C] Result Display:   ${CYAN}${MULTILINE_FONT^^}${NC} (normal/small)"
         echo -e "${WHITE}  ── Basic Settings ────────────────────────────────  ${NC}"
         echo -e "${WHITE}  [D] Display Format:  ${CYAN}${FORMAT}${NC}"
         echo -e "${WHITE}  [E] Precision:       ${CYAN}${PRECISION}${NC}"
@@ -3332,52 +3349,59 @@ show_easter_egg() {
 }
 
 # --- Main Logic ---
-startup
-show_header
-
-while true; do
-    echo -ne "  ${MAGENTA}λ${NC} ${CYAN}VALTY > ${NC}"
-    read -r input
-
-    if [[ "$input" == "q" ]]; then
-        shutdown; break
-    elif [[ "$input" == "m" ]]; then
-        show_manual; continue
-    elif [[ "$input" == "u" ]]; then
-        show_unit_converter; continue
-    elif [[ "$input" == "y" ]]; then
-        show_history; continue
-    elif [[ "$input" == "l" ]]; then
-        show_header; continue
-    elif [[ "$input" == "k" ]]; then
-        show_credits; continue
-    elif [[ "$input" == "e" ]]; then
-        show_equation_solver; continue
-    elif [[ "$input" == "v" ]]; then
-        manage_variables; continue
-    # Direct Chapter Jumps (Fluent Shortcuts)
-    elif [[ "$input" =~ ^e[1-5]$ ]]; then
-        case ${input:1} in
-            1) solve_ch1 ;; 2) solve_ch2 ;; 3) solve_ch3 ;; 4) solve_ch4 ;; 5) solve_modern ;;
-        esac
-        show_header; continue
-    elif [[ "$input" == "s" ]]; then
-        # --- Settings Menu ---
-        settings_menu
-        show_header; continue
-    elif [[ "$input" == "itachi" || "$input" == "sharingan" ]]; then
-        show_easter_egg "itachi"; continue
-    elif [[ "$input" == "assassin" ]]; then
-        show_easter_egg "assassin"; continue
-    elif [[ "$input" == "templar" ]]; then
-        show_easter_egg "templar"; continue
-    elif [[ -z "$input" ]]; then
-        continue
-    else
-        calculate "$input"
+main() {
+    if ! check_dependencies || ! initialize_history; then
+        return 1
     fi
-    echo -e "${CYAN}------------------------------------------${NC}"
-done
+    startup
+    show_header
+
+    while true; do
+        echo -ne "  ${MAGENTA}λ${NC} ${CYAN}VALTY > ${NC}"
+        if ! IFS= read -r input; then
+            shutdown
+            break
+        fi
+
+        if [[ "$input" == "q" ]]; then
+            shutdown; break
+        elif [[ "$input" == "m" ]]; then
+            show_manual; continue
+        elif [[ "$input" == "u" ]]; then
+            show_unit_converter; continue
+        elif [[ "$input" == "y" ]]; then
+            show_history; continue
+        elif [[ "$input" == "l" ]]; then
+            show_header; continue
+        elif [[ "$input" == "k" ]]; then
+            show_credits; continue
+        elif [[ "$input" == "e" ]]; then
+            show_equation_solver; continue
+        elif [[ "$input" == "v" ]]; then
+            manage_variables; continue
+        # Direct Chapter Jumps (Fluent Shortcuts)
+        elif [[ "$input" =~ ^e[1-5]$ ]]; then
+            case ${input:1} in
+                1) solve_ch1 ;; 2) solve_ch2 ;; 3) solve_ch3 ;; 4) solve_ch4 ;; 5) solve_modern ;;
+            esac
+            show_header; continue
+        elif [[ "$input" == "s" ]]; then
+            settings_menu
+            show_header; continue
+        elif [[ "$input" == "itachi" || "$input" == "sharingan" ]]; then
+            show_easter_egg "itachi"; continue
+        elif [[ "$input" == "assassin" ]]; then
+            show_easter_egg "assassin"; continue
+        elif [[ "$input" == "templar" ]]; then
+            show_easter_egg "templar"; continue
+        elif [[ -z "$input" ]]; then
+            continue
+        else
+            calculate "$input"
+        fi
+        echo -e "${CYAN}------------------------------------------${NC}"
+    done
+}
 
 # --- Periodic Table Viewer ---
 periodic_table_viewer() {
@@ -3597,3 +3621,7 @@ declare -A ELEMENT_DATA=(
     [117]="Tennessine|Ts|294|Unknown|Solid"
     [118]="Oganesson|Og|294|Noble Gas|Solid"
 )
+
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${VALTY_TEST_MODE:-0}" != "1" ]]; then
+    main
+fi

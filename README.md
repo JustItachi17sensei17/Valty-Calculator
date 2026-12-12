@@ -16,9 +16,10 @@ Valty OS is not just a calculator; it's a high-performance terminal-based operat
 
 ### 🧮 Advanced Mathematical Engine
 *   **Fluent Logic**: Supports implicit multiplication (e.g., `2pi`, `2(3+4)`, `2sin30`).
-*   **High Precision**: Powered by `bc` and `awk` with up to 20 decimal places.
+*   **Reliable Parsing**: Supports nested functions, scientific notation, degree/radian/gradian trig, and explicit domain and division-by-zero errors.
+*   **High Precision**: Uses `awk` floating-point arithmetic and configurable display precision.
 *   **Scientific Range**: Handles values from $10^{-100}$ to $10^{100}$ with automatic scientific notation switching.
-*   **Fractional Powers**: Native support for roots and fractional exponents (e.g., `27^(1/3)`).
+*   **Fractional Powers**: Supports real fractional powers and roots, including odd roots of negative values (e.g., `27^(1/3)` and `(-8)^(1/3)`).
 
 ### 🔄 Professional Unit Converter
 *   **SI Prefixes**: Support from **Femto** ($10^{-15}$) to **Tera** ($10^{12}$).
@@ -52,11 +53,17 @@ The system uses a cyberpunk-themed ASCII interface with dedicated navigation key
 
 ## 🛠️ Installation & Usage
 
-1.  **Requirement**: Ensure you have `bash` (Git Bash on Windows) and `bc` or `awk` installed.
+1.  **Requirements**: Bash 4.2 or newer, `awk`, and common utilities (`sed`, `tail`, `tr`, `sort`, `seq`, `clear`, `sleep`, `rm`, and `chmod`).
 2.  **Run**:
     ```bash
-    sh Calculator.sh
+    bash Calculator.sh
     ```
+3.  **Run calculator regression tests**:
+    ```bash
+    bash tests/test_calculator.sh
+    ```
+
+The `[D]` setting selects normal, scientific `e`, or `* 10^` display while `[E]` controls precision. `[4]` selects fixed, scientific, or normal number formatting; `[A]` changes the decimal mark, `[B]` toggles digit grouping, and `[C]` switches result cards between boxed and compact layouts. Decimal marks and digit grouping apply to displayed results.
 
 ## 🕵️ Easter Eggs
 The system contains several hidden modes. Try typing these at the main prompt and they will appear
