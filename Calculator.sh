@@ -4,6 +4,7 @@
 FORMAT="normal" # normal, sci_e, sci_pow
 PRECISION=4
 ANGLE_MODE="deg" # deg, rad, grad
+ANGLE_UNIT="deg" # deg, rad, grad
 UNIT_SYSTEM="metric" # metric, imperial
 LAST_RESULT=0
 COUNT=0
@@ -67,6 +68,25 @@ NC='\033[0m' # No Color
 # --- Helper Functions ---
 is_num() {
     [[ "$1" =~ ^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ]]
+}
+
+is_zero() {
+    awk -v value="$1" 'BEGIN { exit !(value == 0) }'
+}
+
+is_positive() {
+    awk -v value="$1" 'BEGIN { exit !(value > 0) }'
+}
+
+compare_numeric() {
+    local left=$1 operator=$2 right=$3
+    awk -v left="$left" -v operator="$operator" -v right="$right" 'BEGIN {
+        if (operator == ">") exit !(left > right)
+        if (operator == "<") exit !(left < right)
+        if (operator == ">=") exit !(left >= right)
+        if (operator == "<=") exit !(left <= right)
+        exit 2
+    }'
 }
 
 check_dependencies() {
@@ -150,6 +170,7 @@ show_header() {
     echo -e "    ${WHITE}Mode: ${YELLOW}${FORMAT}${NC} | ${WHITE}Angle: ${YELLOW}${ANGLE_MODE^^}${NC} | ${WHITE}Prec: ${YELLOW}${PRECISION}${NC} | ${WHITE}Units: ${YELLOW}${UNIT_SYSTEM^^}${NC}"
     echo -e "    ${WHITE}IO: ${YELLOW}${INPUT_MODE}/${OUTPUT_MODE}${NC} | ${WHITE}NumFmt: ${YELLOW}${NUM_FORMAT}${NC} | ${WHITE}Complex: ${YELLOW}${COMPLEX_FORMAT}${NC}"
     echo -e "    ${WHITE}Status: ${GREEN}ONLINE ●${NC}"
+    echo -e "    ${GRAY}Larger text (Git Bash): hold Ctrl and scroll up${NC}"
     echo -e "  ${MAGENTA}────────────────────────────────────────────────${NC}"
 }
 
@@ -651,13 +672,20 @@ solve_ch1() { # DC Circuits
     read -p "Select: " sub
     case $sub in
         1) read -p "Type (p/s): " t; read -p "Enter values (space separated): " -a r
+           if [[ "$t" != "p" && "$t" != "s" ]] || ((${#r[@]} == 0)); then
+                echo -e "${RED}Choose p or s and enter at least one resistance.${NC}"; return
+           fi
            local res=0
+           local has_short=0
            for x in "${r[@]}"; do
                 if ! is_num "$x"; then echo -e "${RED}Invalid input: $x${NC}"; return; fi
                 if (( $(awk "BEGIN { print ($x < 0) }") )); then echo -e "${RED}Resistance cannot be negative.${NC}"; return; fi
+                is_zero "$x" && has_short=1
            done
            if [[ "$t" == "s" ]]; then
                 for x in "${r[@]}"; do res=$(awk "BEGIN { print $res + $x }"); done
+           elif ((has_short)); then
+                res=0
            else
                 for x in "${r[@]}"; do res=$(awk "BEGIN { print $res + (1/$x) }"); done
                 res=$(awk "BEGIN { print 1/$res }")
@@ -666,23 +694,23 @@ solve_ch1() { # DC Circuits
         2) echo -e " [a] Current Div [b] Voltage Div"; read -p "Option: " o
            if [[ "$o" == "a" ]]; then
                 read -p "Total I: " it; read -p "R branch: " rb; read -p "R other: " ro
-                if ! is_num "$it" || ! is_num "$rb" || ! is_num "$ro"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+                if ! is_num "$it" || ! is_positive "$rb" || ! is_positive "$ro"; then echo -e "${RED}Invalid input; resistances must be positive.${NC}"; return; fi
                 local res=$(awk "BEGIN { printf \"%.15g\", $it * ($ro / ($rb + $ro)) }")
                 display_physics_res "I branch" "$res" "A"
            else
                 read -p "Total V: " vt; read -p "R target: " rt; read -p "R total: " rall
-                if ! is_num "$vt" || ! is_num "$rt" || ! is_num "$rall"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+                if ! is_num "$vt" || ! is_num "$rt" || ! is_positive "$rall"; then echo -e "${RED}Invalid input; total resistance must be positive.${NC}"; return; fi
                 local res=$(awk "BEGIN { printf \"%.15g\", $vt * ($rt / $rall) }")
                 display_physics_res "V branch" "$res" "V"
            fi ;;
         3) read -p "R (ohm): " r; read -p "A (m²): " a; read -p "L (m): " l
-           if ! is_num "$r" || ! is_num "$a" || ! is_num "$l"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+           if ! is_positive "$r" || ! is_positive "$a" || ! is_positive "$l"; then echo -e "${RED}Resistance, area, and length must be positive.${NC}"; return; fi
            local rho=$(awk "BEGIN { printf \"%.15g\", ($r * $a) / $l }")
            local sigma=$(awk "BEGIN { printf \"%.15g\", 1 / $rho }")
            display_physics_res "Resistivity" "$rho" "ohm.m"
            display_physics_res "Conductivity" "$sigma" "S/m" ;;
         4) read -p "VB (V): " vb; read -p "Req (ohm): " req; read -p "r (ohm): " rint
-           if ! is_num "$vb" || ! is_num "$req" || ! is_num "$rint"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+           if ! is_num "$vb" || ! is_num "$req" || ! is_num "$rint" || is_zero "$(awk -v req="$req" -v rint="$rint" 'BEGIN { print req+rint }')"; then echo -e "${RED}Invalid input; total resistance must be nonzero.${NC}"; return; fi
            local i=$(awk "BEGIN { printf \"%.15g\", $vb / ($req + $rint) }")
            display_physics_res "Total I" "$i" "A" ;;
     esac
@@ -749,7 +777,7 @@ solve_ch3() { # Induction
     read -p "Select: " sub
     case $sub in
         1) read -p "N: " n; read -p "ΔΦ (Wb): " dphi; read -p "Δt (s): " dt
-           if ! is_num "$n" || ! is_num "$dphi" || ! is_num "$dt"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+           if ! is_num "$n" || ! is_num "$dphi" || ! is_num "$dt" || is_zero "$dt"; then echo -e "${RED}Invalid input; time interval must be nonzero.${NC}"; return; fi
            local res=$(awk "BEGIN { printf \"%.15g\", $n * ($dphi / $dt) }")
            display_physics_res "EMF" "$res" "V" ;;
         2) echo -e " [a] Self [b] Mutual [c] Wire"; read -p "Opt: " o
@@ -760,7 +788,7 @@ solve_ch3() { # Induction
                 display_physics_res "EMF Wire" "$res" "V"
            else
                 read -p "Coeff (L/M): " c; read -p "ΔI: " di; read -p "Δt: " dt
-                if ! is_num "$c" || ! is_num "$di" || ! is_num "$dt"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+                if ! is_num "$c" || ! is_num "$di" || ! is_num "$dt" || is_zero "$dt"; then echo -e "${RED}Invalid input; time interval must be nonzero.${NC}"; return; fi
                 local res=$(awk "BEGIN { printf \"%.15g\", $c * ($di / $dt) }")
                 display_physics_res "EMF Induction" "$res" "V"
            fi ;;
@@ -769,7 +797,7 @@ solve_ch3() { # Induction
            local max=$(awk "BEGIN { printf \"%.15g\", $n * $a * $b * $w }")
            display_physics_res "EMF Max" "$max" "V" ;;
         4) read -p "Vp: " vp; read -p "Np: " np; read -p "Ns: " ns; read -p "Eff (%): " eff
-           if ! is_num "$vp" || ! is_num "$np" || ! is_num "$ns" || ! is_num "$eff"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+           if ! is_num "$vp" || ! is_num "$np" || ! is_num "$ns" || ! is_num "$eff" || is_zero "$np"; then echo -e "${RED}Invalid input; primary turns must be nonzero.${NC}"; return; fi
            local vs=$(awk "BEGIN { printf \"%.15g\", ($vp * $ns / $np) * ($eff / 100) }")
            display_physics_res "Vs (Secondary)" "$vs" "V" ;;
     esac
@@ -784,7 +812,7 @@ solve_ch4() { # AC Circuits
     read -p "Select: " sub
     if [[ "$sub" == "1" ]]; then
         read -p "Type (L/C): " t; read -p "f (Hz): " f; read -p "Value (H/F): " v
-        if ! is_num "$f" || ! is_num "$v"; then echo -e "${RED}Invalid input.${NC}"; return; fi
+        if ! is_num "$f" || ! is_num "$v" || is_zero "$f" || is_zero "$v"; then echo -e "${RED}Frequency and component value must be nonzero numbers.${NC}"; return; fi
         if [[ "$t" == "L" ]]; then
             local res=$(awk "BEGIN { printf \"%.15g\", 2 * $PI_VAL * $f * $v }")
             display_physics_res "XL" "$res" "ohm"
@@ -1012,23 +1040,23 @@ show_equation_solver() {
 
         case ${type^^} in
             1) 
-                echo -e " [1] Linear (ax+b=c) [2] Quadratic (ax²+bx+c=0)"
+                echo -e " [1] Linear (ax+b=c) [2] Quadratic (ax²+bx+c=0) [3] Linear Equation"
                 read -p "Type: " pt
                 if [[ "$pt" == "1" ]]; then
                     read -p "a: " a; read -p "b: " b; read -p "c: " c
                     if ! is_num "$a" || ! is_num "$b" || ! is_num "$c"; then 
                         echo -e "${RED}Invalid input.${NC}"
-                    elif [[ "$a" == "0" ]]; then
+                    elif is_zero "$a"; then
                         echo -e "${RED}Error: 'a' cannot be zero.${NC}"
                     else
                         local x=$(awk "BEGIN { printf \"%.15g\", ($c - $b) / $a }")
                         echo -e "${GREEN}Solution: x = $(format_result "$x")${NC}"
                     fi
-                else
+                elif [[ "$pt" == "2" ]]; then
                     read -p "a: " a; read -p "b: " b; read -p "c: " c
                     if ! is_num "$a" || ! is_num "$b" || ! is_num "$c"; then 
                         echo -e "${RED}Invalid input.${NC}"
-                    elif [[ "$a" == "0" ]]; then
+                    elif is_zero "$a"; then
                         echo -e "${RED}Error: 'a' cannot be zero for quadratic.${NC}"
                     else
                         local d=$(awk "BEGIN { print ($b^2) - (4*$a*$c) }")
@@ -1040,6 +1068,10 @@ show_equation_solver() {
                             echo -e "${GREEN}x₁ = $(format_result "$x1"), x₂ = $(format_result "$x2")${NC}"
                         fi
                     fi
+                elif [[ "$pt" == "3" ]]; then
+                    solve_equation
+                else
+                    echo -e "${RED}Invalid solver type.${NC}"
                 fi
                 ;;
             2) show_physics_solver ;;
@@ -1241,7 +1273,7 @@ declare -A ATOMIC_MASSES=(
 )
 
 # Function to parse chemical formula and calculate molar mass (with parentheses support)
-calculate_molar_mass() {
+calculate_molar_mass_legacy() {
     local formula="$1"
     local total_mass=0
     
@@ -1327,6 +1359,104 @@ calculate_molar_mass() {
     printf "%.4f" "$total_mass"
 }
 
+read_chemical_multiplier() {
+    local digits=""
+    local character
+    while ((CHEM_FORMULA_INDEX < CHEM_FORMULA_LENGTH)); do
+        character=${CHEM_FORMULA:CHEM_FORMULA_INDEX:1}
+        [[ "$character" =~ [0-9] ]] || break
+        digits+=$character
+        CHEM_FORMULA_INDEX=$((CHEM_FORMULA_INDEX + 1))
+    done
+    if [[ -z "$digits" ]]; then
+        CHEM_MULTIPLIER=1
+    elif [[ "$digits" =~ ^0+$ ]]; then
+        printf 'Error: Formula counts must be greater than zero.\n' >&2
+        return 1
+    else
+        CHEM_MULTIPLIER=$digits
+    fi
+}
+
+parse_chemical_group() {
+    local nested=${1:-0}
+    local subtotal=0
+    local has_terms=0
+    local character symbol mass multiplier group_mass
+    while ((CHEM_FORMULA_INDEX < CHEM_FORMULA_LENGTH)); do
+        character=${CHEM_FORMULA:CHEM_FORMULA_INDEX:1}
+        case "$character" in
+            ')')
+                if (( ! has_terms )); then
+                    printf 'Error: Empty groups are not valid in a formula.\n' >&2
+                    return 1
+                fi
+                CHEM_FORMULA_INDEX=$((CHEM_FORMULA_INDEX + 1))
+                CHEM_GROUP_MASS=$subtotal
+                return 0
+                ;;
+            '(')
+                CHEM_FORMULA_INDEX=$((CHEM_FORMULA_INDEX + 1))
+                parse_chemical_group 1 || return 1
+                group_mass=$CHEM_GROUP_MASS
+                read_chemical_multiplier || return 1
+                multiplier=$CHEM_MULTIPLIER
+                subtotal=$(awk -v total="$subtotal" -v mass="$group_mass" -v count="$multiplier" 'BEGIN { printf "%.15g", total + mass * count }')
+                has_terms=1
+                ;;
+            [A-Z])
+                symbol=$character
+                CHEM_FORMULA_INDEX=$((CHEM_FORMULA_INDEX + 1))
+                if ((CHEM_FORMULA_INDEX < CHEM_FORMULA_LENGTH)); then
+                    character=${CHEM_FORMULA:CHEM_FORMULA_INDEX:1}
+                    if [[ "$character" =~ [a-z] ]]; then
+                        symbol+=$character
+                        CHEM_FORMULA_INDEX=$((CHEM_FORMULA_INDEX + 1))
+                    fi
+                fi
+                mass=${ATOMIC_MASSES[$symbol]-}
+                if [[ -z "$mass" ]]; then
+                    printf "Error: Unknown element '%s'.\n" "$symbol" >&2
+                    return 1
+                fi
+                read_chemical_multiplier || return 1
+                multiplier=$CHEM_MULTIPLIER
+                subtotal=$(awk -v total="$subtotal" -v mass="$mass" -v count="$multiplier" 'BEGIN { printf "%.15g", total + mass * count }')
+                has_terms=1
+                ;;
+            *)
+                printf "Error: Invalid character '%s' in formula.\n" "$character" >&2
+                return 1
+                ;;
+        esac
+    done
+    if ((nested)); then
+        printf 'Error: Unmatched opening parenthesis in formula.\n' >&2
+        return 1
+    fi
+    CHEM_GROUP_MASS=$subtotal
+    return 0
+}
+
+calculate_molar_mass() {
+    local formula=${1//[[:space:]]/}
+    if [[ -z "$formula" ]]; then
+        printf 'Error: Formula cannot be empty.\n' >&2
+        return 1
+    fi
+
+    CHEM_FORMULA=$formula
+    CHEM_FORMULA_INDEX=0
+    CHEM_FORMULA_LENGTH=${#formula}
+    CHEM_GROUP_MASS=0
+    parse_chemical_group || return 1
+    if ((CHEM_FORMULA_INDEX != CHEM_FORMULA_LENGTH)); then
+        printf 'Error: Unmatched closing parenthesis in formula.\n' >&2
+        return 1
+    fi
+    printf '%.4f\n' "$CHEM_GROUP_MASS"
+}
+
 chemistry_solver() {
     while true; do
         clear
@@ -1406,14 +1536,19 @@ chemistry_solver() {
                 read -p "Choice: " gas_choice
                 read -p "R (default 0.0821 L·atm/(mol·K)): " R_val
                 R_val=${R_val:-0.0821}
+                if ! is_positive "$R_val"; then
+                    echo "Error: Gas constant must be positive."
+                    read -p "Press Enter to continue..."
+                    continue
+                fi
                 
                 case $gas_choice in
                     1) 
                         read -p "n (mol): " n
                         read -p "T (K): " T
                         read -p "V (L): " V
-                        if ! is_num "$n" || ! is_num "$T" || ! is_num "$V" || [[ "$V" == "0" ]]; then
-                            echo "Error: Invalid input or division by zero."
+                        if ! is_positive "$n" || ! is_positive "$T" || ! is_positive "$V"; then
+                            echo "Error: Amount, temperature, and volume must be positive."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", ($n*$R_val*$T)/$V}")
                             echo "P = $res atm"
@@ -1423,8 +1558,8 @@ chemistry_solver() {
                         read -p "n (mol): " n
                         read -p "T (K): " T
                         read -p "P (atm): " P
-                        if ! is_num "$n" || ! is_num "$T" || ! is_num "$P" || [[ "$P" == "0" ]]; then
-                            echo "Error: Invalid input or division by zero."
+                        if ! is_positive "$n" || ! is_positive "$T" || ! is_positive "$P"; then
+                            echo "Error: Amount, temperature, and pressure must be positive."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", ($n*$R_val*$T)/$P}")
                             echo "V = $res L"
@@ -1434,8 +1569,8 @@ chemistry_solver() {
                         read -p "P (atm): " P
                         read -p "V (L): " V
                         read -p "T (K): " T
-                        if ! is_num "$P" || ! is_num "$V" || ! is_num "$T" || [[ "$T" == "0" ]]; then
-                            echo "Error: Invalid input or division by zero."
+                        if ! is_positive "$P" || ! is_positive "$V" || ! is_positive "$T"; then
+                            echo "Error: Pressure, volume, and temperature must be positive."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", ($P*$V)/($R_val*$T)}")
                             echo "n = $res mol"
@@ -1445,8 +1580,8 @@ chemistry_solver() {
                         read -p "P (atm): " P
                         read -p "V (L): " V
                         read -p "n (mol): " n
-                        if ! is_num "$P" || ! is_num "$V" || ! is_num "$n" || [[ "$n" == "0" ]]; then
-                            echo "Error: Invalid input or division by zero."
+                        if ! is_positive "$P" || ! is_positive "$V" || ! is_positive "$n"; then
+                            echo "Error: Pressure, volume, and amount must be positive."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", ($P*$V)/($n*$R_val)}")
                             echo "T = $res K"
@@ -1512,22 +1647,22 @@ chemistry_solver() {
                 read -p "V2 (final volume): " v2
                 
                 if [ -z "$c1" ]; then
-                    if [[ "$v1" == "0" ]]; then echo "Error: V1 cannot be zero."; else
+                    if ! is_num "$v1" || ! is_num "$c2" || ! is_num "$v2" || is_zero "$v1"; then echo "Error: Enter numeric values and ensure V1 is nonzero."; else
                         res=$(awk "BEGIN {printf \"%.6f\", ($c2*$v2)/$v1}")
                         echo "C1 = $res"
                     fi
                 elif [ -z "$v1" ]; then
-                    if [[ "$c1" == "0" ]]; then echo "Error: C1 cannot be zero."; else
+                    if ! is_num "$c1" || ! is_num "$c2" || ! is_num "$v2" || is_zero "$c1"; then echo "Error: Enter numeric values and ensure C1 is nonzero."; else
                         res=$(awk "BEGIN {printf \"%.6f\", ($c2*$v2)/$c1}")
                         echo "V1 = $res"
                     fi
                 elif [ -z "$c2" ]; then
-                    if [[ "$v2" == "0" ]]; then echo "Error: V2 cannot be zero."; else
+                    if ! is_num "$c1" || ! is_num "$v1" || ! is_num "$v2" || is_zero "$v2"; then echo "Error: Enter numeric values and ensure V2 is nonzero."; else
                         res=$(awk "BEGIN {printf \"%.6f\", ($c1*$v1)/$v2}")
                         echo "C2 = $res"
                     fi
                 elif [ -z "$v2" ]; then
-                    if [[ "$c1" == "0" ]]; then echo "Error: C1 cannot be zero."; else
+                    if ! is_num "$c1" || ! is_num "$v1" || ! is_num "$c2" || is_zero "$c2"; then echo "Error: Enter numeric values and ensure C2 is nonzero."; else
                         res=$(awk "BEGIN {printf \"%.6f\", ($c1*$v1)/$c2}")
                         echo "V2 = $res"
                     fi
@@ -1550,8 +1685,8 @@ chemistry_solver() {
                         read -p "N0 (initial): " n0
                         read -p "t_half: " th
                         read -p "t (time elapsed): " t
-                        if ! is_num "$n0" || ! is_num "$th" || ! is_num "$t" || [[ "$th" == "0" ]]; then
-                            echo "Error: Invalid input."
+                        if ! is_positive "$n0" || ! is_positive "$th" || ! is_num "$t"; then
+                            echo "Error: Initial amount and half-life must be positive."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", $n0*(0.5^($t/$th))}")
                             echo "N(t) = $res"
@@ -1561,8 +1696,8 @@ chemistry_solver() {
                         read -p "Nt (remaining): " nt
                         read -p "t_half: " th
                         read -p "t (time elapsed): " t
-                        if ! is_num "$nt" || ! is_num "$th" || ! is_num "$t" || [[ "$th" == "0" ]]; then
-                            echo "Error: Invalid input."
+                        if ! is_positive "$nt" || ! is_positive "$th" || ! is_num "$t"; then
+                            echo "Error: Remaining amount and half-life must be positive."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", $nt/(0.5^($t/$th))}")
                             echo "N0 = $res"
@@ -1572,8 +1707,8 @@ chemistry_solver() {
                         read -p "N0 (initial): " n0
                         read -p "Nt (remaining): " nt
                         read -p "t_half: " th
-                        if ! is_num "$n0" || ! is_num "$nt" || ! is_num "$th" || [[ "$n0" == "0" ]] || [[ "$nt" == "0" ]]; then
-                            echo "Error: Invalid input or zero values."
+                        if ! is_positive "$n0" || ! is_positive "$nt" || ! is_positive "$th"; then
+                            echo "Error: Amounts and half-life must be positive."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", $th*log($nt/$n0)/log(0.5)}")
                             echo "t = $res"
@@ -1583,8 +1718,8 @@ chemistry_solver() {
                         read -p "N0 (initial): " n0
                         read -p "Nt (remaining): " nt
                         read -p "t (time elapsed): " t
-                        if ! is_num "$n0" || ! is_num "$nt" || ! is_num "$t" || [[ "$n0" == "0" ]] || [[ "$nt" == "0" ]]; then
-                            echo "Error: Invalid input or zero values."
+                        if ! is_positive "$n0" || ! is_positive "$nt" || ! is_num "$t" || is_zero "$t"; then
+                            echo "Error: Amounts must be positive and time must be nonzero."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", $t*log(0.5)/log($nt/$n0)}")
                             echo "t_half = $res"
@@ -1627,8 +1762,8 @@ biology_solver() {
                         read -p "N0 (initial population): " n0
                         read -p "r (growth rate): " r
                         read -p "t (time): " t
-                        if ! is_num "$n0" || ! is_num "$r" || ! is_num "$t"; then
-                            echo "Error: Invalid numeric input."
+                        if ! is_positive "$n0" || ! is_num "$r" || ! is_num "$t"; then
+                            echo "Error: Initial population must be positive and rate/time must be numeric."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", $n0*exp($r*$t)}")
                             printf "Final Population: %.2f\n" "$res"
@@ -1638,8 +1773,8 @@ biology_solver() {
                         read -p "Nt (final population): " nt
                         read -p "r (growth rate): " r
                         read -p "t (time): " t
-                        if ! is_num "$nt" || ! is_num "$r" || ! is_num "$t"; then
-                            echo "Error: Invalid numeric input."
+                        if ! is_positive "$nt" || ! is_num "$r" || ! is_num "$t"; then
+                            echo "Error: Final population must be positive and rate/time must be numeric."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", $nt/exp($r*$t)}")
                             printf "Initial Population: %.2f\n" "$res"
@@ -1649,8 +1784,8 @@ biology_solver() {
                         read -p "N0 (initial): " n0
                         read -p "Nt (final): " nt
                         read -p "t (time): " t
-                        if ! is_num "$n0" || ! is_num "$nt" || ! is_num "$t" || [[ "$n0" == "0" ]] || [[ "$t" == "0" ]]; then
-                            echo "Error: Invalid input or zero values."
+                        if ! is_positive "$n0" || ! is_positive "$nt" || ! is_num "$t" || is_zero "$t"; then
+                            echo "Error: Populations must be positive and time must be nonzero."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", log($nt/$n0)/$t}")
                             printf "Growth Rate (r): %.6f\n" "$res"
@@ -1660,8 +1795,8 @@ biology_solver() {
                         read -p "N0 (initial): " n0
                         read -p "Nt (final): " nt
                         read -p "r (growth rate): " r
-                        if ! is_num "$n0" || ! is_num "$nt" || ! is_num "$r" || [[ "$n0" == "0" ]] || [[ "$r" == "0" ]]; then
-                            echo "Error: Invalid input or zero values."
+                        if ! is_positive "$n0" || ! is_positive "$nt" || ! is_num "$r" || is_zero "$r"; then
+                            echo "Error: Populations must be positive and growth rate must be nonzero."
                         else
                             res=$(awk "BEGIN {printf \"%.6f\", log($nt/$n0)/$r}")
                             printf "Time (t): %.2f\n" "$res"
@@ -1676,24 +1811,27 @@ biology_solver() {
                 echo "--- Microscopy ---"
                 echo "1) Magnification  2) Field of View (FOV)"
                 read -p "Choice: " mc
-                if [ "$mc" == "1" ]; then
+                if [[ "$mc" == "1" ]]; then
                     read -p "Ocular magnification: " oc
                     read -p "Objective magnification: " obj
-                    if ! is_num "$oc" || ! is_num "$obj"; then
-                        echo "Error: Invalid input."
+                    if ! is_positive "$oc" || ! is_positive "$obj"; then
+                        echo "Error: Magnifications must be positive numbers."
                     else
-                        echo "Total Magnification: $(($oc*$obj))x"
+                        res=$(awk -v ocular="$oc" -v objective="$obj" 'BEGIN { printf "%.6g", ocular * objective }')
+                        echo "Total Magnification: ${res}x"
                     fi
-                else
+                elif [[ "$mc" == "2" ]]; then
                     read -p "Known FOV (um): " fl
                     read -p "Known Magnification: " ml
                     read -p "New Magnification: " mn
-                    if ! is_num "$fl" || ! is_num "$ml" || ! is_num "$mn" || [[ "$mn" == "0" ]]; then
-                        echo "Error: Invalid input or division by zero."
+                    if ! is_positive "$fl" || ! is_positive "$ml" || ! is_positive "$mn"; then
+                        echo "Error: Field of view and magnifications must be positive."
                     else
                         res=$(awk "BEGIN {printf \"%.4f\", $fl*($ml/$mn)}")
                         echo "New FOV: $res um"
                     fi
+                else
+                    echo "Invalid microscopy choice."
                 fi
                 read -p "Press Enter to continue..."
                 ;;
@@ -1705,8 +1843,8 @@ biology_solver() {
                 if [ "$sys" == "1" ]; then
                     read -p "Weight (kg): " w
                     read -p "Height (m): " h
-                    if ! is_num "$w" || ! is_num "$h" || [[ "$h" == "0" ]]; then
-                        echo "Error: Invalid input."
+                    if ! is_positive "$w" || ! is_positive "$h"; then
+                        echo "Error: Weight and height must be positive."
                     else
                         res=$(awk "BEGIN {printf \"%.4f\", $w/($h*$h)}")
                         bmi_category "$res"
@@ -1714,8 +1852,8 @@ biology_solver() {
                 elif [ "$sys" == "2" ]; then
                     read -p "Weight (lbs): " w
                     read -p "Height (inches): " h
-                    if ! is_num "$w" || ! is_num "$h" || [[ "$h" == "0" ]]; then
-                        echo "Error: Invalid input."
+                    if ! is_positive "$w" || ! is_positive "$h"; then
+                        echo "Error: Weight and height must be positive."
                     else
                         res=$(awk "BEGIN {printf \"%.4f\", 703*$w/($h*$h)}")
                         bmi_category "$res"
@@ -1734,31 +1872,37 @@ biology_solver() {
                     read -p "DNA Sequence: " seq
                     seq=$(echo "$seq" | tr 'a-z' 'A-Z' | tr -d ' ')
                     comp=""
-                    for ((i=0;i<${#seq};i++)); do
-                        b="${seq:$i:1}"
-                        case $b in
-                            A)comp+="T";; T)comp+="A";; C)comp+="G";; G)comp+="C";;
-                            *)comp+="$b";;
-                        esac
-                    done
-                    echo "Original:   $seq"
-                    echo "Complement: $comp"
+                    if [[ ! "$seq" =~ ^[ACGT]+$ ]]; then
+                        echo "Error: DNA sequence must contain only A, C, G, and T."
+                    else
+                        for ((i=0;i<${#seq};i++)); do
+                            b="${seq:$i:1}"
+                            case $b in
+                                A)comp+="T";; T)comp+="A";; C)comp+="G";; G)comp+="C";;
+                            esac
+                        done
+                        echo "Original:   $seq"
+                        echo "Complement: $comp"
+                    fi
                 elif [ "$dna_choice" == "2" ]; then
                     read -p "DNA Template Strand: " seq
                     seq=$(echo "$seq" | tr 'a-z' 'A-Z' | tr -d ' ')
                     mrna=""
-                    for ((i=0;i<${#seq};i++)); do
-                        b="${seq:$i:1}"
-                        case $b in
-                            A)mrna+="U";; T)mrna+="A";; C)mrna+="G";; G)mrna+="C";;
-                            *)mrna+="$b";;
-                        esac
-                    done
-                    echo "DNA:  $seq"
-                    echo "mRNA: $mrna"
-                    echo ""
-                    echo "Translation (codons -> amino acids):"
-                    translate_codons "$mrna"
+                    if [[ ! "$seq" =~ ^[ACGT]+$ ]]; then
+                        echo "Error: DNA sequence must contain only A, C, G, and T."
+                    else
+                        for ((i=0;i<${#seq};i++)); do
+                            b="${seq:$i:1}"
+                            case $b in
+                                A)mrna+="U";; T)mrna+="A";; C)mrna+="G";; G)mrna+="C";;
+                            esac
+                        done
+                        echo "DNA:  $seq"
+                        echo "mRNA: $mrna"
+                        echo ""
+                        echo "Translation (codons -> amino acids):"
+                        translate_codons "$mrna"
+                    fi
                 else
                     echo "Invalid choice."
                 fi
@@ -1899,7 +2043,9 @@ settings_menu() {
         echo -e "${WHITE}  ── Display ───────────────────────────────────────  ${NC}"
         echo -e "${WHITE}  [A] Decimal Mark:    ${CYAN}${DECIMAL_MARK^^}${NC}"
         echo -e "${WHITE}  [B] Digit Separator: ${CYAN}${DIGIT_SEP^^}${NC}"
-        echo -e "${WHITE}  [C] Result Display:   ${CYAN}${MULTILINE_FONT^^}${NC} (normal/small)"
+        local result_layout="BOXED"
+        [[ "$MULTILINE_FONT" == "small" ]] && result_layout="COMPACT"
+        echo -e "${WHITE}  [C] Result Layout:    ${CYAN}${result_layout}${NC}"
         echo -e "${WHITE}  ── Basic Settings ────────────────────────────────  ${NC}"
         echo -e "${WHITE}  [D] Display Format:  ${CYAN}${FORMAT}${NC}"
         echo -e "${WHITE}  [E] Precision:       ${CYAN}${PRECISION}${NC}"
@@ -1947,9 +2093,9 @@ settings_menu() {
                 echo -e "  [3] Gradians (grad)"
                 read -p "Select: " am
                 case $am in
-                    1) ANGLE_MODE="deg" ;;
-                    2) ANGLE_MODE="rad" ;;
-                    3) ANGLE_MODE="grad" ;;
+                    1) ANGLE_MODE="deg"; ANGLE_UNIT="deg" ;;
+                    2) ANGLE_MODE="rad"; ANGLE_UNIT="rad" ;;
+                    3) ANGLE_MODE="grad"; ANGLE_UNIT="grad" ;;
                 esac
                 ;;
             4) # Number Format
@@ -2045,6 +2191,9 @@ solve_complex() {
             if ! is_num "$a1" || ! is_num "$b1" || ! is_num "$c1" || ! is_num "$d1"; then
                 echo -e "${RED}Invalid input.${NC}"; return
             fi
+            if [[ "$s1" != "+" && "$s1" != "-" ]] || [[ "$s2" != "+" && "$s2" != "-" ]]; then
+                echo -e "${RED}Imaginary signs must be + or -.${NC}"; return
+            fi
             
             # Convert to standard form
             [[ "$s1" == "-" ]] && b1=$(awk "BEGIN { print -$b1 }")
@@ -2098,8 +2247,13 @@ solve_complex() {
             local r=$(awk "BEGIN { printf \"%.15g\", sqrt(($a1^2) + ($b1^2)) }")
             local theta_rad=$(awk "BEGIN { printf \"%.15g\", atan2($b1, $a1) }")
             local theta_deg=$(awk "BEGIN { printf \"%.15g\", $theta_rad * 180 / 3.14159265358979 }")
-            echo -e "${GREEN}Polar: r = $(format_result "$r"), θ = $(format_result "$theta_deg")°${NC}"
-            echo -e "${GRAY}         = $(format_result "$r") ∠ $(format_result "$theta_deg")°${NC}"
+            local theta_value=$theta_deg theta_label="°"
+            case "$ANGLE_UNIT" in
+                rad) theta_value=$theta_rad; theta_label=" rad" ;;
+                grad) theta_value=$(awk "BEGIN { printf \"%.15g\", $theta_rad * 200 / 3.14159265358979 }"); theta_label=" grad" ;;
+            esac
+            echo -e "${GREEN}Polar: r = $(format_result "$r"), θ = $(format_result "$theta_value")$theta_label${NC}"
+            echo -e "${GRAY}         = $(format_result "$r") ∠ $(format_result "$theta_value")$theta_label${NC}"
             ;;
         *) echo -e "${RED}Invalid option.${NC}" ;;
     esac
@@ -2158,7 +2312,12 @@ complex_options() {
                         rad) echo -e "  θ = $(format_result "$theta_rad") rad" ;;
                         grad) echo -e "  θ = $(format_result "$theta_grad") grad" ;;
                     esac
-                    echo -e "  Result: $(format_result "$r")<$(format_result "$theta_deg")°"
+                    local theta_value=$theta_deg theta_suffix="°"
+                    case "$ANGLE_UNIT" in
+                        rad) theta_value=$theta_rad; theta_suffix=" rad" ;;
+                        grad) theta_value=$theta_grad; theta_suffix=" grad" ;;
+                    esac
+                    echo -e "  Result: $(format_result "$r")<$(format_result "$theta_value")$theta_suffix"
                     ;;
                 5)
                     local real_fmt=$(format_result "$a")
@@ -2178,9 +2337,9 @@ complex_options() {
             echo -e " [1] Degrees  [2] Radians  [3] Gradians"
             read -p "Select: " au
             case $au in
-                1) ANGLE_UNIT="deg"; echo -e "${GREEN}Set to Degrees${NC}" ;;
-                2) ANGLE_UNIT="rad"; echo -e "${GREEN}Set to Radians${NC}" ;;
-                3) ANGLE_UNIT="grad"; echo -e "${GREEN}Set to Gradians${NC}" ;;
+                1) ANGLE_UNIT="deg"; ANGLE_MODE="deg"; echo -e "${GREEN}Set to Degrees${NC}" ;;
+                2) ANGLE_UNIT="rad"; ANGLE_MODE="rad"; echo -e "${GREEN}Set to Radians${NC}" ;;
+                3) ANGLE_UNIT="grad"; ANGLE_MODE="grad"; echo -e "${GREEN}Set to Gradians${NC}" ;;
                 *) echo -e "${RED}Invalid option.${NC}" ;;
             esac
             ;;
@@ -2229,6 +2388,59 @@ complex_options() {
     [[ "${cont,,}" == "y" ]] && { complex_options; return; }
 }
 
+# --- Base Conversion Helpers ---
+base_to_decimal() {
+    local value=${1^^}
+    local base=$2
+    local sign=1
+    local digits=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    local number=0
+    local character digit index
+
+    [[ "$value" == -* ]] && { sign=-1; value=${value#-}; }
+    [[ -z "$value" || ! "$base" =~ ^[0-9]+$ || "$base" -lt 2 || "$base" -gt 36 ]] && return 1
+    for ((index=0; index<${#value}; index++)); do
+        character=${value:index:1}
+        digit=-1
+        for ((position=0; position<base; position++)); do
+            if [[ "$character" == "${digits:position:1}" ]]; then
+                digit=$position
+                break
+            fi
+        done
+        if ((digit < 0 || number > (9223372036854775807 - digit) / base)); then
+            return 1
+        fi
+        number=$((number * base + digit))
+    done
+    printf '%s\n' "$((sign * number))"
+}
+
+decimal_to_base() {
+    local value=$1
+    local base=$2
+    local digits=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    local sign=""
+    local result=""
+
+    [[ "$value" =~ ^-?[0-9]+$ && "$base" =~ ^[0-9]+$ && "$base" -ge 2 && "$base" -le 36 ]] || return 1
+    value=$(base_to_decimal "$value" 10) || return 1
+    if ((value < 0)); then
+        sign="-"
+        value=$((-value))
+    fi
+    if ((value == 0)); then
+        printf '0\n'
+        return 0
+    fi
+    while ((value > 0)); do
+        local remainder=$((value % base))
+        result="${digits:remainder:1}$result"
+        value=$((value / base))
+    done
+    printf '%s%s\n' "$sign" "$result"
+}
+
 # --- Base-N Converter ---
 solve_base_n() {
     echo -e "${CYAN}--- BASE-N CONVERTER ---${NC}"
@@ -2249,33 +2461,36 @@ solve_base_n() {
         1)
             read -p "Enter Decimal number: " dec
             if ! [[ "$dec" =~ ^[0-9]+$ ]]; then echo -e "${RED}Invalid decimal number.${NC}"; return; fi
-            echo -e "${GREEN}Binary:  $(echo "obase=2;$dec" | bc)${NC}"
-            echo -e "${GREEN}Hex:     $(echo "obase=16;$dec" | bc)${NC}"
-            echo -e "${GREEN}Octal:   $(echo "obase=8;$dec" | bc)${NC}"
+            echo -e "${GREEN}Binary:  $(decimal_to_base "$dec" 2)${NC}"
+            echo -e "${GREEN}Hex:     $(decimal_to_base "$dec" 16)${NC}"
+            echo -e "${GREEN}Octal:   $(decimal_to_base "$dec" 8)${NC}"
             ;;
         2)
             read -p "Enter Binary number: " bin
             if ! [[ "$bin" =~ ^[01]+$ ]]; then echo -e "${RED}Invalid binary number.${NC}"; return; fi
-            local dec=$((2#$bin))
+            local dec
+            dec=$(base_to_decimal "$bin" 2) || { echo -e "${RED}Binary value is out of range.${NC}"; return; }
             echo -e "${GREEN}Decimal: $dec${NC}"
-            echo -e "${GREEN}Hex:     $(echo "obase=16;$dec" | bc)${NC}"
-            echo -e "${GREEN}Octal:   $(echo "obase=8;$dec" | bc)${NC}"
+            echo -e "${GREEN}Hex:     $(decimal_to_base "$dec" 16)${NC}"
+            echo -e "${GREEN}Octal:   $(decimal_to_base "$dec" 8)${NC}"
             ;;
         3)
             read -p "Enter Hexadecimal number: " hex
             if ! [[ "$hex" =~ ^[0-9A-Fa-f]+$ ]]; then echo -e "${RED}Invalid hexadecimal number.${NC}"; return; fi
-            local dec=$((16#$hex))
+            local dec
+            dec=$(base_to_decimal "$hex" 16) || { echo -e "${RED}Hexadecimal value is out of range.${NC}"; return; }
             echo -e "${GREEN}Decimal: $dec${NC}"
-            echo -e "${GREEN}Binary:  $(echo "obase=2;$dec" | bc)${NC}"
-            echo -e "${GREEN}Octal:   $(echo "obase=8;$dec" | bc)${NC}"
+            echo -e "${GREEN}Binary:  $(decimal_to_base "$dec" 2)${NC}"
+            echo -e "${GREEN}Octal:   $(decimal_to_base "$dec" 8)${NC}"
             ;;
         4)
             read -p "Enter Octal number: " oct
             if ! [[ "$oct" =~ ^[0-7]+$ ]]; then echo -e "${RED}Invalid octal number.${NC}"; return; fi
-            local dec=$((8#$oct))
+            local dec
+            dec=$(base_to_decimal "$oct" 8) || { echo -e "${RED}Octal value is out of range.${NC}"; return; }
             echo -e "${GREEN}Decimal: $dec${NC}"
-            echo -e "${GREEN}Binary:  $(echo "obase=2;$dec" | bc)${NC}"
-            echo -e "${GREEN}Hex:     $(echo "obase=16;$dec" | bc)${NC}"
+            echo -e "${GREEN}Binary:  $(decimal_to_base "$dec" 2)${NC}"
+            echo -e "${GREEN}Hex:     $(decimal_to_base "$dec" 16)${NC}"
             ;;
         5)
             read -p "Enter value: " val
@@ -2287,21 +2502,10 @@ solve_base_n() {
             if [[ $from_base -lt 2 || $from_base -gt 36 || $to_base -lt 2 || $to_base -gt 36 ]]; then
                 echo -e "${RED}Bases must be between 2 and 36.${NC}"; return
             fi
-            local dec=$(echo "$((from_base#$val))" 2>/dev/null)
-            if [[ -z "$dec" ]]; then echo -e "${RED}Invalid value for base $from_base.${NC}"; return; fi
-            local result=$(echo "obase=$to_base;ibase=$from_base;$val" | bc 2>/dev/null)
-            if [[ -z "$result" ]]; then
-                result=""
-                while [[ $dec -gt 0 ]]; do
-                    local rem=$((dec % to_base))
-                    if [[ $rem -lt 10 ]]; then
-                        result="${rem}${result}"
-                    else
-                        result=$(printf "\\x$(printf '%x' $((rem + 55)))")"${result}"
-                    fi
-                    dec=$((dec / to_base))
-                done
-            fi
+            local dec
+            dec=$(base_to_decimal "$val" "$from_base") || { echo -e "${RED}Invalid or out-of-range value for base $from_base.${NC}"; return; }
+            local result
+            result=$(decimal_to_base "$dec" "$to_base") || { echo -e "${RED}Value is out of range.${NC}"; return; }
             echo -e "${GREEN}Result: $result${NC}"
             ;;
         *) echo -e "${RED}Invalid option.${NC}" ;;
@@ -2335,7 +2539,7 @@ base_n_options() {
             fi
             local result=$((~val))
             echo -e "${GREEN}NOT($val) = $result${NC}"
-            echo -e "  Binary: $(echo "obase=2;$result" | bc 2>/dev/null || echo "N/A")${NC}"
+            echo -e "  Binary: $(decimal_to_base "$result" 2)${NC}"
             ;;
         2)
             read -p "Enter first decimal value: " a
@@ -2345,7 +2549,7 @@ base_n_options() {
             fi
             local result=$((a & b))
             echo -e "${GREEN}$a AND $b = $result${NC}"
-            echo -e "  Binary: $(echo "obase=2;$result" | bc 2>/dev/null)"
+            echo -e "  Binary: $(decimal_to_base "$result" 2)"
             ;;
         3)
             read -p "Enter first decimal value: " a
@@ -2355,7 +2559,7 @@ base_n_options() {
             fi
             local result=$((a | b))
             echo -e "${GREEN}$a OR $b = $result${NC}"
-            echo -e "  Binary: $(echo "obase=2;$result" | bc 2>/dev/null)"
+            echo -e "  Binary: $(decimal_to_base "$result" 2)"
             ;;
         4)
             read -p "Enter first decimal value: " a
@@ -2365,7 +2569,7 @@ base_n_options() {
             fi
             local result=$((a ^ b))
             echo -e "${GREEN}$a XOR $b = $result${NC}"
-            echo -e "  Binary: $(echo "obase=2;$result" | bc 2>/dev/null)"
+            echo -e "  Binary: $(decimal_to_base "$result" 2)"
             ;;
         5)
             read -p "Enter first decimal value: " a
@@ -2402,19 +2606,24 @@ base_n_options() {
             
             local dec_val
             case $infmt in
-                d) dec_val=$val ;;
-                h) dec_val=$((16#$val)) ;;
-                b) dec_val=$((2#$val)) ;;
-                o) dec_val=$((8#$val)) ;;
+                d)
+                    if ! [[ "$val" =~ ^-?[0-9]+$ ]]; then
+                        echo -e "${RED}Invalid decimal value.${NC}"; return
+                    fi
+                    dec_val=$(base_to_decimal "$val" 10) || { echo -e "${RED}Decimal value is out of range.${NC}"; return; }
+                    ;;
+                h) dec_val=$(base_to_decimal "$val" 16) || { echo -e "${RED}Invalid hexadecimal value.${NC}"; return; } ;;
+                b) dec_val=$(base_to_decimal "$val" 2) || { echo -e "${RED}Invalid binary value.${NC}"; return; } ;;
+                o) dec_val=$(base_to_decimal "$val" 8) || { echo -e "${RED}Invalid octal value.${NC}"; return; } ;;
                 *) echo -e "${RED}Invalid input format.${NC}"; return ;;
             esac
             
             local result
             case $outfmt in
                 d) result=$dec_val ;;
-                h) result=$(echo "obase=16;$dec_val" | bc) ;;
-                b) result=$(echo "obase=2;$dec_val" | bc) ;;
-                o) result=$(echo "obase=8;$dec_val" | bc) ;;
+                h) result=$(decimal_to_base "$dec_val" 16) ;;
+                b) result=$(decimal_to_base "$dec_val" 2) ;;
+                o) result=$(decimal_to_base "$dec_val" 8) ;;
                 *) echo -e "${RED}Invalid output format.${NC}"; return ;;
             esac
             echo -e "${GREEN}Result: $result${NC}"
@@ -2430,15 +2639,159 @@ base_n_options() {
     [[ "${cont,,}" == "y" ]] && { base_n_options; return; }
 }
 
+# --- Matrix Input and Operations ---
+read_numeric_values() {
+    local prompt=$1
+    local target_name=$2
+    local minimum=${3:-1}
+    local maximum=${4:-100}
+    local -a values
+    local value
+    local -n target=$target_name
+
+    read -r -p "$prompt" -a values
+    if ((${#values[@]} < minimum || ${#values[@]} > maximum)); then
+        echo -e "${RED}Enter between $minimum and $maximum values.${NC}"
+        return 1
+    fi
+    for value in "${values[@]}"; do
+        if ! is_num "$value"; then
+            echo -e "${RED}Invalid numeric value: $value${NC}"
+            return 1
+        fi
+    done
+    target=("${values[@]}")
+}
+
+matrix_determinant() {
+    local size=$1
+    shift
+    printf '%s ' "$@" | LC_NUMERIC=C awk -v n="$size" '
+        {
+            for (i = 1; i <= n * n; i++)
+                matrix[i] = $i + 0
+        }
+        END {
+            determinant = 1
+            for (column = 1; column <= n; column++) {
+                pivot = column
+                for (row = column + 1; row <= n; row++)
+                    if (abs(matrix[(row - 1) * n + column]) > abs(matrix[(pivot - 1) * n + column]))
+                        pivot = row
+                pivot_value = matrix[(pivot - 1) * n + column]
+                if (pivot_value == 0) {
+                    print 0
+                    exit
+                }
+                if (pivot != column) {
+                    for (j = 1; j <= n; j++) {
+                        temp = matrix[(column - 1) * n + j]
+                        matrix[(column - 1) * n + j] = matrix[(pivot - 1) * n + j]
+                        matrix[(pivot - 1) * n + j] = temp
+                    }
+                    determinant = -determinant
+                }
+                pivot_value = matrix[(column - 1) * n + column]
+                determinant *= pivot_value
+                for (row = column + 1; row <= n; row++) {
+                    factor = matrix[(row - 1) * n + column] / pivot_value
+                    for (j = column + 1; j <= n; j++)
+                        matrix[(row - 1) * n + j] -= factor * matrix[(column - 1) * n + j]
+                }
+            }
+            printf "%.17g\n", determinant
+        }
+        function abs(value) { return value < 0 ? -value : value }
+    '
+}
+
+matrix_inverse() {
+    local size=$1
+    shift
+    printf '%s ' "$@" | LC_NUMERIC=C awk -v n="$size" '
+        {
+            for (i = 1; i <= n * n; i++)
+                matrix[i] = $i + 0
+        }
+        END {
+            for (row = 1; row <= n; row++)
+                inverse[(row - 1) * n + row] = 1
+
+            for (column = 1; column <= n; column++) {
+                pivot = column
+                for (row = column + 1; row <= n; row++)
+                    if (abs(matrix[(row - 1) * n + column]) > abs(matrix[(pivot - 1) * n + column]))
+                        pivot = row
+                if (matrix[(pivot - 1) * n + column] == 0) {
+                    print "SINGULAR"
+                    exit
+                }
+                if (pivot != column) {
+                    for (j = 1; j <= n; j++) {
+                        temp = matrix[(column - 1) * n + j]
+                        matrix[(column - 1) * n + j] = matrix[(pivot - 1) * n + j]
+                        matrix[(pivot - 1) * n + j] = temp
+                        temp = inverse[(column - 1) * n + j]
+                        inverse[(column - 1) * n + j] = inverse[(pivot - 1) * n + j]
+                        inverse[(pivot - 1) * n + j] = temp
+                    }
+                }
+                pivot_value = matrix[(column - 1) * n + column]
+                for (j = 1; j <= n; j++) {
+                    matrix[(column - 1) * n + j] /= pivot_value
+                    inverse[(column - 1) * n + j] /= pivot_value
+                }
+                for (row = 1; row <= n; row++) {
+                    if (row == column)
+                        continue
+                    factor = matrix[(row - 1) * n + column]
+                    for (j = 1; j <= n; j++) {
+                        matrix[(row - 1) * n + j] -= factor * matrix[(column - 1) * n + j]
+                        inverse[(row - 1) * n + j] -= factor * inverse[(column - 1) * n + j]
+                    }
+                }
+            }
+            for (row = 1; row <= n; row++) {
+                for (column = 1; column <= n; column++)
+                    printf "%.17g%s", inverse[(row - 1) * n + column], column == n ? "\n" : " "
+            }
+        }
+        function abs(value) { return value < 0 ? -value : value }
+    '
+}
+
+read_matrix_rows() {
+    local matrix_name=$1
+    local size=$2
+    local -n matrix_output=$matrix_name
+    local -a row
+    local row_index value
+    matrix_output=()
+    for ((row_index=0; row_index<size; row_index++)); do
+        read -r -p "Row $((row_index+1)): " -a row
+        if ((${#row[@]} != size)); then
+            echo -e "${RED}Each row must contain exactly $size values.${NC}"
+            return 1
+        fi
+        for value in "${row[@]}"; do
+            if ! is_num "$value"; then
+                echo -e "${RED}Invalid numeric value: $value${NC}"
+                return 1
+            fi
+            matrix_output+=("$value")
+        done
+    done
+}
+
 # --- Matrix Calculator ---
 solve_matrix() {
     echo -e "${CYAN}--- MATRIX CALCULATOR ---${NC}"
     echo -e " Supports matrices from 1×1 to 4×4"
-    echo -e " [1] Add/Subtract Matrices"
+    echo -e " [1] Add Matrices   [6] Subtract Matrices"
     echo -e " [2] Multiply Matrices"
     echo -e " [3] Determinant"
     echo -e " [4] Transpose"
-    echo -e " [5] Inverse (2×2, 3×3)"
+    echo -e " [5] Inverse (1×1, 2×2, 3×3)"
     echo -e " [O] Options (Define, Edit, Recall, Det, Trans, Identity)"
     read -p "Select operation: " op
 
@@ -2447,171 +2800,83 @@ solve_matrix() {
         return
     fi
 
-    
     read -p "Enter matrix size (1-4): " n
     if ! [[ "$n" =~ ^[1-4]$ ]]; then echo -e "${RED}Size must be 1-4.${NC}"; return; fi
-    
+
     case $op in
-        [12])
-            echo -e "Enter Matrix A (${n}×${n}):"
-            declare -a A
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    A[$((i*n+j))]=${row[$j]}
-                done
-            done
-            
-            echo -e "Enter Matrix B (${n}×${n}):"
-            declare -a B
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    B[$((i*n+j))]=${row[$j]}
-                done
-            done
-            
+        1|2|6)
+            local -a matrix_a matrix_b
+            echo "Enter Matrix A (${n}×${n}):"
+            read_matrix_rows matrix_a "$n" || return
+            echo "Enter Matrix B (${n}×${n}):"
+            read_matrix_rows matrix_b "$n" || return
             echo -e "${GREEN}Result:${NC}"
             for ((i=0; i<n; i++)); do
                 local line=""
                 for ((j=0; j<n; j++)); do
-                    local idx=$((i*n+j))
-                    local res
-                    if [[ "$op" == "1" ]]; then
-                        res=$(awk "BEGIN { printf \"%.4f\", ${A[$idx]} + ${B[$idx]} }")
+                    local result
+                    if [[ "$op" == "2" ]]; then
+                        result=$(awk -v n="$n" -v i="$i" -v j="$j" -v a="${matrix_a[*]}" -v b="${matrix_b[*]}" 'BEGIN {
+                            split(a, left); split(b, right); total = 0
+                            for (k = 0; k < n; k++)
+                                total += left[i*n+k+1] * right[k*n+j+1]
+                            printf "%.17g", total
+                        }')
                     else
-                        res=$(awk "BEGIN { printf \"%.4f\", ${A[$idx]} - ${B[$idx]} }")
+                        local sign=1
+                        [[ "$op" == "6" ]] && sign=-1
+                        result=$(awk -v a="${matrix_a[$((i*n+j))]}" -v b="${matrix_b[$((i*n+j))]}" -v sign="$sign" 'BEGIN { printf "%.17g", a + sign * b }')
                     fi
-                    line+="$res  "
-                done
-                echo -e "  $line"
-            done
-            ;;
-        2)
-            echo -e "Enter Matrix A (${n}×${n}):"
-            declare -a A
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    A[$((i*n+j))]=${row[$j]}
-                done
-            done
-            
-            echo -e "Enter Matrix B (${n}×${n}):"
-            declare -a B
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    B[$((i*n+j))]=${row[$j]}
-                done
-            done
-            
-            echo -e "${GREEN}Result:${NC}"
-            for ((i=0; i<n; i++)); do
-                local line=""
-                for ((j=0; j<n; j++)); do
-                    local sum=0
-                    for ((k=0; k<n; k++)); do
-                        sum=$(awk "BEGIN { print $sum + (${A[$((i*n+k))]} * ${B[$((k*n+j))]}) }")
-                    done
-                    line+="$(awk "BEGIN { printf \"%.4f\", $sum }")  "
+                    line+="$(format_result "$result")  "
                 done
                 echo -e "  $line"
             done
             ;;
         3)
-            echo -e "Enter Matrix (${n}×${n}):"
-            declare -a M
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    M[$((i*n+j))]=${row[$j]}
-                done
-            done
-            
+            local -a matrix
+            echo "Enter Matrix (${n}×${n}):"
+            read_matrix_rows matrix "$n" || return
             local det
-            case $n in
-                1) det=${M[0]} ;;
-                2) det=$(awk "BEGIN { print (${M[0]} * ${M[3]}) - (${M[1]} * ${M[2]}) }") ;;
-                3) det=$(awk "BEGIN { 
-                    print ${M[0]}*((${M[4]}*${M[8]})-(${M[5]}*${M[7]})) - 
-                         ${M[1]}*((${M[3]}*${M[8]})-(${M[5]}*${M[6]})) + 
-                         ${M[2]}*((${M[3]}*${M[7]})-(${M[4]}*${M[6]}))
-                }") ;;
-                4) 
-                    echo -e "${YELLOW}4×4 determinant calculation...${NC}"
-                    det=$(awk "BEGIN {
-                        a=${M[0]}; b=${M[1]}; c=${M[2]}; d=${M[3]}
-                        e=${M[4]}; f=${M[5]}; g=${M[6]}; h=${M[7]}
-                        i=${M[8]}; j=${M[9]}; k=${M[10]}; l=${M[11]}
-                        m=${M[12]}; n=${M[13]}; o=${M[14]}; p=${M[15]}
-                        
-                        m1=f*(k*p-l*o)-g*(j*p-l*n)+h*(j*o-k*n)
-                        m2=e*(k*p-l*o)-g*(i*p-l*m)+h*(i*o-k*m)
-                        m3=e*(j*p-l*n)-f*(i*p-l*m)+h*(i*n-j*m)
-                        m4=e*(j*o-k*n)-f*(i*o-k*m)+g*(i*n-j*m)
-                        
-                        print a*m1 - b*m2 + c*m3 - d*m4
-                    }")
-                    ;;
-            esac
+            det=$(matrix_determinant "$n" "${matrix[@]}")
             echo -e "${GREEN}Determinant = $(format_result "$det")${NC}"
             ;;
         4)
-            echo -e "Enter Matrix (${n}×${n}):"
-            declare -a M
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    M[$((i*n+j))]=${row[$j]}
-                done
-            done
-            
+            local -a matrix
+            echo "Enter Matrix (${n}×${n}):"
+            read_matrix_rows matrix "$n" || return
             echo -e "${GREEN}Transpose:${NC}"
-            for ((j=0; j<n; j++)); do
+            for ((i=0; i<n; i++)); do
                 local line=""
-                for ((i=0; i<n; i++)); do
-                    line+="$(awk "BEGIN { printf \"%.4f\", ${M[$((i*n+j))]} }")  "
+                for ((j=0; j<n; j++)); do
+                    line+="$(format_result "${matrix[$((j*n+i))]}")  "
                 done
                 echo -e "  $line"
             done
             ;;
         5)
             if [[ $n -gt 3 ]]; then
-                echo -e "${RED}Inverse only supported for 2×2 and 3×3 matrices.${NC}"
+                echo -e "${RED}Inverse is supported for sizes 1-3.${NC}"
                 return
             fi
-            echo -e "Enter Matrix (${n}×${n}):"
-            declare -a M
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    M[$((i*n+j))]=${row[$j]}
-                done
-            done
-            
-            local det
-            if [[ $n -eq 2 ]]; then
-                det=$(awk "BEGIN { print (${M[0]} * ${M[3]}) - (${M[1]} * ${M[2]}) }")
-                if (( $(awk "BEGIN { print ($det == 0) }") )); then
-                    echo -e "${RED}Matrix is singular (no inverse).${NC}"; return
-                fi
-                echo -e "${GREEN}Inverse:${NC}"
-                echo -e "  $(awk "BEGIN { printf \"%.4f\", ${M[3]}/$det }")   $(awk "BEGIN { printf \"%.4f\", -${M[1]}/$det }")"
-                echo -e "  $(awk "BEGIN { printf \"%.4f\", -${M[2]}/$det }")   $(awk "BEGIN { printf \"%.4f\", ${M[0]}/$det }")"
-            else
-                det=$(awk "BEGIN { 
-                    print ${M[0]}*((${M[4]}*${M[8]})-(${M[5]}*${M[7]})) - 
-                         ${M[1]}*((${M[3]}*${M[8]})-(${M[5]}*${M[6]})) + 
-                         ${M[2]}*((${M[3]}*${M[7]})-(${M[4]}*${M[6]}))
-                }")
-                if (( $(awk "BEGIN { print ($det == 0) }") )); then
-                    echo -e "${RED}Matrix is singular (no inverse).${NC}"; return
-                fi
-                echo -e "${YELLOW}3×3 inverse calculation (adjugate method)...${NC}"
-                echo -e "${GREEN}Det = $(format_result "$det")${NC}"
-                echo -e "${GRAY}Full inverse displayed as adjugate/det${NC}"
+            local -a matrix
+            echo "Enter Matrix (${n}×${n}):"
+            read_matrix_rows matrix "$n" || return
+            local inverse_result
+            inverse_result=$(matrix_inverse "$n" "${matrix[@]}")
+            if [[ "$inverse_result" == "SINGULAR" ]]; then
+                echo -e "${RED}Matrix is singular (no inverse).${NC}"
+                return
             fi
+            echo -e "${GREEN}Inverse:${NC}"
+            while IFS= read -r line; do
+                local -a inverse_row=()
+                read -r -a inverse_row <<< "$line"
+                local formatted_row=""
+                for value in "${inverse_row[@]}"; do
+                    formatted_row+="$(format_result "$value")  "
+                done
+                echo -e "  $formatted_row"
+            done <<< "$inverse_result"
             ;;
         *) echo -e "${RED}Invalid option.${NC}" ;;
     esac
@@ -2645,7 +2910,11 @@ matrix_options() {
             echo -e "Define which matrix?"
             echo -e " [A] MatA  [B] MatB  [C] MatC  [D] MatD"
             read -p "Select: " matname
-            local matref="Mat${matname^^}"
+            matname=${matname^^}
+            if [[ ! "$matname" =~ ^[ABCD]$ ]]; then
+                echo -e "${RED}Choose matrix A, B, C, or D.${NC}"; return
+            fi
+            local matref="Mat$matname"
             read -p "Enter size (e.g., 2 for 2x2): " n
             if ! [[ "$n" =~ ^[1-4]$ ]]; then
                 echo -e "${RED}Size must be 1-4.${NC}"; return
@@ -2653,19 +2922,18 @@ matrix_options() {
             echo -e "Enter $matref (${n}×${n}):"
             local -n mat=$matref
             local sizeref="${matref}_size"
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    mat[$((i*n+j))]=${row[$j]}
-                done
-            done
-            eval "${sizeref}=\$n"
+            read_matrix_rows "$matref" "$n" || return
+            printf -v "$sizeref" '%s' "$n"
             echo -e "${GREEN}$matref defined.${NC}"
             ;;
         2)
             echo -e "Edit which matrix? (A/B/C/D)"
             read -p "Select: " matname
-            local matref="Mat${matname^^}"
+            matname=${matname^^}
+            if [[ ! "$matname" =~ ^[ABCD]$ ]]; then
+                echo -e "${RED}Choose matrix A, B, C, or D.${NC}"; return
+            fi
+            local matref="Mat$matname"
             local sizeref="${matref}_size"
             local -n mat=$matref
             local n=${!sizeref}
@@ -2673,20 +2941,22 @@ matrix_options() {
                 echo -e "${RED}Matrix not defined.${NC}"; return
             fi
             echo -e "Editing $matref (${n}×${n}):"
-            for ((i=0; i<n; i++)); do
-                read -p "Row $((i+1)): " -a row
-                for ((j=0; j<n; j++)); do
-                    mat[$((i*n+j))]=${row[$j]}
-                done
-            done
+            local -a edited_matrix
+            read_matrix_rows edited_matrix "$n" || return
+            mat=("${edited_matrix[@]}")
             echo -e "${GREEN}$matref updated.${NC}"
             ;;
         3)
             echo -e "Recall which matrix?"
             echo -e " [A] MatA  [B] MatB  [C] MatC  [D] MatD  [M] MatAns"
             read -p "Select: " matname
-            local matref="Mat${matname^^}"
-            [[ "${matname^^}" == "M" ]] && matref="MatAns"
+            matname=${matname^^}
+            if [[ "$matname" == "M" ]]; then
+                matname="Ans"
+            elif [[ ! "$matname" =~ ^[ABCD]$ ]]; then
+                echo -e "${RED}Choose matrix A, B, C, D, or M.${NC}"; return
+            fi
+            local matref="Mat$matname"
             local sizeref="${matref}_size"
             local -n mat=$matref
             local n=${!sizeref}
@@ -2705,8 +2975,13 @@ matrix_options() {
         4)
             echo -e "Determinant of which matrix? (A/B/C/D/Ans)"
             read -p "Select: " matname
-            local matref="Mat${matname^^}"
-            [[ "${matname^^}" == "ANS" ]] && matref="MatAns"
+            matname=${matname^^}
+            if [[ "$matname" == "ANS" || "$matname" == "M" ]]; then
+                matname="Ans"
+            elif [[ ! "$matname" =~ ^[ABCD]$ ]]; then
+                echo -e "${RED}Choose matrix A, B, C, D, or Ans.${NC}"; return
+            fi
+            local matref="Mat$matname"
             local sizeref="${matref}_size"
             local -n mat=$matref
             local n=${!sizeref}
@@ -2714,34 +2989,19 @@ matrix_options() {
                 echo -e "${RED}Matrix not defined.${NC}"; return
             fi
             local det
-            case $n in
-                1) det=${mat[0]} ;;
-                2) det=$(awk "BEGIN { print (${mat[0]} * ${mat[3]}) - (${mat[1]} * ${mat[2]}) }") ;;
-                3) det=$(awk "BEGIN {
-                    print ${mat[0]}*((${mat[4]}*${mat[8]})-(${mat[5]}*${mat[7]})) -
-                         ${mat[1]}*((${mat[3]}*${mat[8]})-(${mat[5]}*${mat[6]})) +
-                         ${mat[2]}*((${mat[3]}*${mat[7]})-(${mat[4]}*${mat[6]}))
-                }") ;;
-                4)
-                    det=$(awk "BEGIN {
-                        a=${mat[0]}; b=${mat[1]}; c=${mat[2]}; d=${mat[3]}
-                        e=${mat[4]}; f=${mat[5]}; g=${mat[6]}; h=${mat[7]}
-                        i=${mat[8]}; j=${mat[9]}; k=${mat[10]}; l=${mat[11]}
-                        m=${mat[12]}; n=${mat[13]}; o=${mat[14]}; p=${mat[15]}
-                        m1=f*(k*p-l*o)-g*(j*p-l*n)+h*(j*o-k*n)
-                        m2=e*(k*p-l*o)-g*(i*p-l*m)+h*(i*o-k*m)
-                        m3=e*(j*p-l*n)-f*(i*p-l*m)+h*(i*n-j*m)
-                        m4=e*(j*o-k*n)-f*(i*o-k*m)+g*(i*n-j*m)
-                        print a*m1 - b*m2 + c*m3 - d*m4
-                    }") ;;
-            esac
+            det=$(matrix_determinant "$n" "${mat[@]}")
             echo -e "${GREEN}Det($matref) = $(format_result "$det")${NC}"
             ;;
         5)
             echo -e "Transpose of which matrix? (A/B/C/D/Ans)"
             read -p "Select: " matname
-            local matref="Mat${matname^^}"
-            [[ "${matname^^}" == "ANS" ]] && matref="MatAns"
+            matname=${matname^^}
+            if [[ "$matname" == "ANS" || "$matname" == "M" ]]; then
+                matname="Ans"
+            elif [[ ! "$matname" =~ ^[ABCD]$ ]]; then
+                echo -e "${RED}Choose matrix A, B, C, D, or Ans.${NC}"; return
+            fi
+            local matref="Mat$matname"
             local sizeref="${matref}_size"
             local -n mat=$matref
             local n=${!sizeref}
@@ -2780,9 +3040,9 @@ matrix_options() {
             echo -e " [1] Degrees  [2] Radians  [3] Gradians"
             read -p "Select: " au
             case $au in
-                1) ANGLE_UNIT="deg"; echo -e "${GREEN}Set to Degrees${NC}" ;;
-                2) ANGLE_UNIT="rad"; echo -e "${GREEN}Set to Radians${NC}" ;;
-                3) ANGLE_UNIT="grad"; echo -e "${GREEN}Set to Gradians${NC}" ;;
+                1) ANGLE_UNIT="deg"; ANGLE_MODE="deg"; echo -e "${GREEN}Set to Degrees${NC}" ;;
+                2) ANGLE_UNIT="rad"; ANGLE_MODE="rad"; echo -e "${GREEN}Set to Radians${NC}" ;;
+                3) ANGLE_UNIT="grad"; ANGLE_MODE="grad"; echo -e "${GREEN}Set to Gradians${NC}" ;;
                 *) echo -e "${RED}Invalid option.${NC}" ;;
             esac
             ;;
@@ -2894,10 +3154,11 @@ solve_equation() {
     echo -e ""
     echo -e " Enter equation (use 'x' as unknown):"
     read -p "Equation: " eq
+    eq=${eq//[[:space:]]/}
     
-    # Check for '=' sign
-    if [[ ! "$eq" =~ = ]]; then
-        echo -e "${RED}Equation must contain '=' sign.${NC}"
+    local equals_count=${eq//[^=]/}
+    if [[ ${#equals_count} -ne 1 ]]; then
+        echo -e "${RED}Equation must contain exactly one '=' sign.${NC}"
         return
     fi
     
@@ -2923,12 +3184,23 @@ solve_equation() {
         
         # Now we have: a*x + b = rhs
         # Solution: x = (rhs - b) / a
+        if [[ "$a_part" == *"*" ]]; then
+            a_part=${a_part%\*}
+        fi
         if ! is_num "$a_part" || ! is_num "$b_val" || ! is_num "$rhs"; then
             echo -e "${RED}Invalid equation format.${NC}"
             echo -e "${YELLOW}Try: 2x+3=7  or  5x-4=10${NC}"
             return
         fi
         
+        if is_zero "$a_part"; then
+            if is_zero "$(awk -v rhs="$rhs" -v b="$b_val" 'BEGIN { printf "%.17g", rhs-b }')"; then
+                echo -e "${GREEN}Solution: all real numbers${NC}"
+            else
+                echo -e "${GREEN}Solution: no solution${NC}"
+            fi
+            return
+        fi
         local result=$(awk "BEGIN { printf \"%.15g\", ($rhs - $b_val) / $a_part }")
         echo -e "${GREEN}Solution: x = $(format_result "$result")${NC}"
         
@@ -2948,7 +3220,7 @@ solve_equation() {
 # --- Vector Calculator ---
 solve_vector() {
     echo -e "${CYAN}--- VECTOR CALCULATOR ---${NC}"
-    echo -e " [1] Vector Addition/Subtraction"
+    echo -e " [1] Vector Addition   [7] Vector Subtraction"
     echo -e " [2] Dot Product"
     echo -e " [3] Cross Product (3D)"
     echo -e " [4] Magnitude"
@@ -2957,88 +3229,111 @@ solve_vector() {
     read -p "Select operation: " op
     
     case $op in
-        1)
-            read -p "Enter vector A (space-separated): " -a A
-            read -p "Enter vector B (same dimensions): " -a B
-            if [[ ${#A[@]} -ne ${#B[@]} ]]; then
+        1|7)
+            local -a vector_a vector_b
+            read_numeric_values "Enter vector A (space-separated): " vector_a || return
+            read_numeric_values "Enter vector B (same dimensions): " vector_b || return
+            if [[ ${#vector_a[@]} -ne ${#vector_b[@]} ]]; then
                 echo -e "${RED}Vectors must have same dimensions.${NC}"; return
             fi
-            echo -e "${GREEN}A + B: ["
+            local operation="A + B"
+            [[ "$op" == "7" ]] && operation="A - B"
+            echo -e "${GREEN}$operation: ["
             local line=""
-            for ((i=0; i<${#A[@]}; i++)); do
-                line+="$(awk "BEGIN { printf \"%.4f\", ${A[$i]} + ${B[$i]} }")"
-                [[ $i -lt $((${#A[@]}-1)) ]] && line+=", "
+            for ((i=0; i<${#vector_a[@]}; i++)); do
+                local sign=1
+                [[ "$op" == "7" ]] && sign=-1
+                local result
+                result=$(awk -v a="${vector_a[$i]}" -v b="${vector_b[$i]}" -v sign="$sign" 'BEGIN { printf "%.17g", a + sign*b }')
+                line+="$(format_result "$result")"
+                [[ $i -lt $((${#vector_a[@]}-1)) ]] && line+=", "
             done
             echo -e "  $line ]${NC}"
             ;;
         2)
-            read -p "Enter vector A (space-separated): " -a A
-            read -p "Enter vector B (same dimensions): " -a B
-            if [[ ${#A[@]} -ne ${#B[@]} ]]; then
+            local -a vector_a vector_b
+            read_numeric_values "Enter vector A (space-separated): " vector_a || return
+            read_numeric_values "Enter vector B (same dimensions): " vector_b || return
+            if [[ ${#vector_a[@]} -ne ${#vector_b[@]} ]]; then
                 echo -e "${RED}Vectors must have same dimensions.${NC}"; return
             fi
             local dot=0
-            for ((i=0; i<${#A[@]}; i++)); do
-                dot=$(awk "BEGIN { print $dot + (${A[$i]} * ${B[$i]}) }")
+            for ((i=0; i<${#vector_a[@]}; i++)); do
+                dot=$(awk -v sum="$dot" -v a="${vector_a[$i]}" -v b="${vector_b[$i]}" 'BEGIN { printf "%.17g", sum + a*b }')
             done
             echo -e "${GREEN}Dot Product = $(format_result "$dot")${NC}"
             ;;
         3)
-            read -p "Enter vector A (3 components): " -a A
-            read -p "Enter vector B (3 components): " -a B
-            if [[ ${#A[@]} -ne 3 || ${#B[@]} -ne 3 ]]; then
-                echo -e "${RED}Cross product requires 3D vectors.${NC}"; return
-            fi
-            local cx=$(awk "BEGIN { print (${A[1]} * ${B[2]}) - (${A[2]} * ${B[1]}) }")
-            local cy=$(awk "BEGIN { print (${A[2]} * ${B[0]}) - (${A[0]} * ${B[2]}) }")
-            local cz=$(awk "BEGIN { print (${A[0]} * ${B[1]}) - (${A[1]} * ${B[0]}) }")
+            local -a vector_a vector_b
+            read_numeric_values "Enter vector A (3 components): " vector_a 3 3 || return
+            read_numeric_values "Enter vector B (3 components): " vector_b 3 3 || return
+            local cx=$(awk -v a1="${vector_a[1]}" -v a2="${vector_a[2]}" -v b1="${vector_b[1]}" -v b2="${vector_b[2]}" 'BEGIN { printf "%.17g", a1*b2-a2*b1 }')
+            local cy=$(awk -v a1="${vector_a[2]}" -v a2="${vector_a[0]}" -v b1="${vector_b[2]}" -v b2="${vector_b[0]}" 'BEGIN { printf "%.17g", a1*b2-a2*b1 }')
+            local cz=$(awk -v a1="${vector_a[0]}" -v a2="${vector_a[1]}" -v b1="${vector_b[0]}" -v b2="${vector_b[1]}" 'BEGIN { printf "%.17g", a1*b2-a2*b1 }')
             echo -e "${GREEN}Cross Product = [$(format_result "$cx"), $(format_result "$cy"), $(format_result "$cz")]${NC}"
             ;;
         4)
-            read -p "Enter vector (space-separated): " -a V
+            local -a vector
+            read_numeric_values "Enter vector (space-separated): " vector || return
             local sum=0
-            for ((i=0; i<${#V[@]}; i++)); do
-                sum=$(awk "BEGIN { print $sum + (${V[$i]}^2) }")
+            for value in "${vector[@]}"; do
+                sum=$(awk -v sum="$sum" -v value="$value" 'BEGIN { printf "%.17g", sum+value*value }')
             done
-            local mag=$(awk "BEGIN { printf \"%.15g\", sqrt($sum) }")
+            local mag=$(awk -v sum="$sum" 'BEGIN { printf "%.17g", sqrt(sum) }')
             echo -e "${GREEN}|V| = $(format_result "$mag")${NC}"
             ;;
         5)
-            read -p "Enter vector (space-separated): " -a V
+            local -a vector
+            read_numeric_values "Enter vector (space-separated): " vector || return
             local sum=0
-            for ((i=0; i<${#V[@]}; i++)); do
-                sum=$(awk "BEGIN { print $sum + (${V[$i]}^2) }")
+            for value in "${vector[@]}"; do
+                sum=$(awk -v sum="$sum" -v value="$value" 'BEGIN { printf "%.17g", sum+value*value }')
             done
-            local mag=$(awk "BEGIN { print sqrt($sum) }")
-            if (( $(awk "BEGIN { print ($mag == 0) }") )); then
+            local mag=$(awk -v sum="$sum" 'BEGIN { printf "%.17g", sqrt(sum) }')
+            if is_zero "$mag"; then
                 echo -e "${RED}Zero vector has no unit vector.${NC}"; return
             fi
             echo -e "${GREEN}Unit Vector = ["
             local line=""
-            for ((i=0; i<${#V[@]}; i++)); do
-                line+="$(awk "BEGIN { printf \"%.4f\", ${V[$i]} / $mag }")"
-                [[ $i -lt $((${#V[@]}-1)) ]] && line+=", "
+            for ((i=0; i<${#vector[@]}; i++)); do
+                local result
+                result=$(awk -v value="${vector[$i]}" -v magnitude="$mag" 'BEGIN { printf "%.17g", value/magnitude }')
+                line+="$(format_result "$result")"
+                [[ $i -lt $((${#vector[@]}-1)) ]] && line+=", "
             done
             echo -e "  $line ]${NC}"
             ;;
         6)
-            read -p "Enter vector A (space-separated): " -a A
-            read -p "Enter vector B (same dimensions): " -a B
-            if [[ ${#A[@]} -ne ${#B[@]} ]]; then
+            local -a vector_a vector_b
+            read_numeric_values "Enter vector A (space-separated): " vector_a || return
+            read_numeric_values "Enter vector B (same dimensions): " vector_b || return
+            if [[ ${#vector_a[@]} -ne ${#vector_b[@]} ]]; then
                 echo -e "${RED}Vectors must have same dimensions.${NC}"; return
             fi
             local dot=0 magA=0 magB=0
-            for ((i=0; i<${#A[@]}; i++)); do
-                dot=$(awk "BEGIN { print $dot + (${A[$i]} * ${B[$i]}) }")
-                magA=$(awk "BEGIN { print $magA + (${A[$i]}^2) }")
-                magB=$(awk "BEGIN { print $magB + (${B[$i]}^2) }")
+            for ((i=0; i<${#vector_a[@]}; i++)); do
+                dot=$(awk -v sum="$dot" -v a="${vector_a[$i]}" -v b="${vector_b[$i]}" 'BEGIN { printf "%.17g", sum+a*b }')
+                magA=$(awk -v sum="$magA" -v value="${vector_a[$i]}" 'BEGIN { printf "%.17g", sum+value*value }')
+                magB=$(awk -v sum="$magB" -v value="${vector_b[$i]}" 'BEGIN { printf "%.17g", sum+value*value }')
             done
-            magA=$(awk "BEGIN { print sqrt($magA) }")
-            magB=$(awk "BEGIN { print sqrt($magB) }")
-            local cos_theta=$(awk "BEGIN { print $dot / ($magA * $magB) }")
-            local theta_rad=$(awk "BEGIN { print atan2(sqrt(1-$cos_theta*$cos_theta), $cos_theta) }")
-            local theta_deg=$(awk "BEGIN { print $theta_rad * 180 / 3.14159265358979 }")
-            echo -e "${GREEN}Angle = $(format_result "$theta_deg")°${NC}"
+            magA=$(awk -v sum="$magA" 'BEGIN { printf "%.17g", sqrt(sum) }')
+            magB=$(awk -v sum="$magB" 'BEGIN { printf "%.17g", sqrt(sum) }')
+            if is_zero "$magA" || is_zero "$magB"; then
+                echo -e "${RED}Angle is undefined for the zero vector.${NC}"; return
+            fi
+            local cos_theta=$(awk -v dot="$dot" -v a="$magA" -v b="$magB" 'BEGIN {
+                value = dot/(a*b)
+                if (value > 1) value = 1
+                if (value < -1) value = -1
+                printf "%.17g", value
+            }')
+            local theta_rad=$(awk -v cosine="$cos_theta" 'BEGIN { printf "%.17g", atan2(sqrt(1-cosine*cosine), cosine) }')
+            local theta_value=$theta_rad theta_label=" rad"
+            case "$ANGLE_MODE" in
+                deg) theta_value=$(awk -v angle="$theta_rad" 'BEGIN { printf "%.17g", angle*180/atan2(0,-1) }'); theta_label="°" ;;
+                grad) theta_value=$(awk -v angle="$theta_rad" 'BEGIN { printf "%.17g", angle*200/atan2(0,-1) }'); theta_label=" grad" ;;
+            esac
+            echo -e "${GREEN}Angle = $(format_result "$theta_value")$theta_label${NC}"
             ;;
         *) echo -e "${RED}Invalid option.${NC}" ;;
     esac
@@ -3075,11 +3370,13 @@ solve_statistics() {
     fi
     
     local mode_freq=0 mode_val=""
-    declare -A freq
+    local -A freq=() seen=()
     for v in "${data[@]}"; do
-        freq[$v]=$((${freq[$v]:-0} + 1))
-        if [[ ${freq[$v]} -gt $mode_freq ]]; then
-            mode_freq=${freq[$v]}
+        local normalized
+        normalized=$(awk -v value="$v" 'BEGIN { if (value == 0) print 0; else printf "%.15g", value }')
+        freq[$normalized]=$((${freq[$normalized]:-0} + 1))
+        if [[ ${freq[$normalized]} -gt $mode_freq ]]; then
+            mode_freq=${freq[$normalized]}
             mode_val=$v
         fi
     done
@@ -3089,9 +3386,15 @@ solve_statistics() {
         var_sum=$(awk "BEGIN { print $var_sum + ($v - $mean)^2 }")
     done
     local variance_pop=$(awk "BEGIN { printf \"%.15g\", $var_sum / $n }")
-    local variance_samp=$(awk "BEGIN { printf \"%.15g\", $var_sum / ($n - 1) }")
+    local variance_samp std_samp
+    if ((n > 1)); then
+        variance_samp=$(awk "BEGIN { printf \"%.15g\", $var_sum / ($n - 1) }")
+        std_samp=$(awk "BEGIN { printf \"%.15g\", sqrt($variance_samp) }")
+    else
+        variance_samp="N/A"
+        std_samp="N/A"
+    fi
     local std_pop=$(awk "BEGIN { printf \"%.15g\", sqrt($variance_pop) }")
-    local std_samp=$(awk "BEGIN { printf \"%.15g\", sqrt($variance_samp) }")
     
     local min=${sorted[0]} max=${sorted[$((n-1))]}
     
@@ -3112,15 +3415,31 @@ solve_statistics() {
     else
         echo -e "${WHITE}  Mode          : ${GRAY}None (all unique)${NC}"
     fi
+    if [[ "$STAT_FREQ" == "on" ]]; then
+        echo -e "${WHITE}  Frequency:${NC}"
+        for v in "${sorted[@]}"; do
+            local normalized
+            normalized=$(awk -v value="$v" 'BEGIN { if (value == 0) print 0; else printf "%.15g", value }')
+            if [[ -z "${seen[$normalized]:-}" ]]; then
+                seen[$normalized]=1
+                echo -e "${WHITE}    $(format_result "$normalized"): ${YELLOW}${freq[$normalized]}${NC}"
+            fi
+        done
+    fi
     echo -e "${WHITE}  Min           : ${YELLOW}$(format_result "$min")${NC}"
     echo -e "${WHITE}  Max           : ${YELLOW}$(format_result "$max")${NC}"
     echo -e "${WHITE}  Q1            : ${YELLOW}$(format_result "$q1")${NC}"
     echo -e "${WHITE}  Q3            : ${YELLOW}$(format_result "$q3")${NC}"
     echo -e "${WHITE}  IQR           : ${YELLOW}$(format_result "$iqr")${NC}"
     echo -e "${WHITE}  Var (Pop)     : ${YELLOW}$(format_result "$variance_pop")${NC}"
-    echo -e "${WHITE}  Var (Sample)  : ${YELLOW}$(format_result "$variance_samp")${NC}"
+    if [[ "$variance_samp" == "N/A" ]]; then
+        echo -e "${WHITE}  Var (Sample)  : ${YELLOW}N/A (need at least 2 values)${NC}"
+        echo -e "${WHITE}  StdDev (Samp) : ${YELLOW}N/A (need at least 2 values)${NC}"
+    else
+        echo -e "${WHITE}  Var (Sample)  : ${YELLOW}$(format_result "$variance_samp")${NC}"
+        echo -e "${WHITE}  StdDev (Samp) : ${YELLOW}$(format_result "$std_samp")${NC}"
+    fi
     echo -e "${WHITE}  StdDev (Pop)  : ${YELLOW}$(format_result "$std_pop")${NC}"
-    echo -e "${WHITE}  StdDev (Samp) : ${YELLOW}$(format_result "$std_samp")${NC}"
     echo -e "${GREEN}╚══════════════════════════════════════════╝${NC}"
     
     read -p " Calculate another statistics? (y/n): " again
@@ -3132,6 +3451,10 @@ solve_table() {
     echo -e "${CYAN}--- EQUATION TABLE GENERATOR ---${NC}"
     echo -e " Enter equation in terms of x (e.g., 2*x+3, x^2, sin(x)*10)"
     read -p "Equation: " eq
+    local second_eq=""
+    if [[ "$TABLE_MODE" == "f(x)+g(x)" ]]; then
+        read -p "Second equation g(x): " second_eq
+    fi
     read -p "Start x: " start
     read -p "End x: " end
     read -p "Step: " step
@@ -3140,24 +3463,57 @@ solve_table() {
         echo -e "${RED}Invalid numeric range.${NC}"; return
     fi
     
-    if (( $(awk "BEGIN { print ($step <= 0) }") )); then
+    if ! awk -v step="$step" 'BEGIN { exit !(step > 0) }'; then
         echo -e "${RED}Step must be positive.${NC}"; return
     fi
+    if ! awk -v start="$start" -v end="$end" 'BEGIN { exit !(start <= end) }'; then
+        echo -e "${RED}Start x must be less than or equal to end x.${NC}"; return
+    fi
+    local row_count
+    row_count=$(awk -v start="$start" -v end="$end" -v step="$step" 'BEGIN { print int((end-start)/step)+1 }')
+    if ((row_count > 200)); then
+        echo -e "${RED}Range too large (maximum 200 rows). Increase the step size.${NC}"; return
+    fi
+    local previous_x=${VARIABLES[x]}
     
     echo -e "${GREEN}╔══════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}║${WHITE}           TABLE: y = $eq             ${GREEN}║${NC}"
     echo -e "${GREEN}╠════════════════╦══════════════════════════╣${NC}"
-    echo -e "${GREEN}║${WHITE}      x         ║${WHITE}           y                ${GREEN}║${NC}"
+    if [[ -n "$second_eq" ]]; then
+        echo -e "${GREEN}║${WHITE}      x         ║${WHITE}       f(x)       ║      g(x)       ${GREEN}║${NC}"
+    else
+        echo -e "${GREEN}║${WHITE}      x         ║${WHITE}           y                ${GREEN}║${NC}"
+    fi
     echo -e "${GREEN}╠════════════════╬══════════════════════════╣${NC}"
     
     local x=$start
+    local rows=0
     while (( $(awk "BEGIN { print ($x <= $end) }") )); do
-        local expr=$(echo "$eq" | sed "s/x/($x)/g")
-        local y=$(awk "BEGIN { printf \"%.4f\", $expr }" 2>/dev/null)
-        if [[ -z "$y" ]]; then y="ERROR"; fi
-        printf "${GREEN}║${WHITE} %-14.4f ${GREEN}║${WHITE} %-22s   ${GREEN}║${NC}\n" "$x" "$y"
+        VARIABLES[x]=$x
+        local y
+        if y=$(evaluate_expression "$eq" 2>/dev/null); then
+            y=$(format_result "$y")
+        else
+            y="ERROR"
+        fi
+        if [[ -n "$second_eq" ]]; then
+            local second_y
+            if second_y=$(evaluate_expression "$second_eq" 2>/dev/null); then
+                second_y=$(format_result "$second_y")
+            else
+                second_y="ERROR"
+            fi
+            printf "${GREEN}║${WHITE} %-14s ${GREEN}║${WHITE} %-14s ${GREEN}║${WHITE} %-14s ${GREEN}║${NC}\n" "$(format_result "$x")" "$y" "$second_y"
+        else
+            printf "${GREEN}║${WHITE} %-14s ${GREEN}║${WHITE} %-22s   ${GREEN}║${NC}\n" "$(format_result "$x")" "$y"
+        fi
         x=$(awk "BEGIN { print $x + $step }")
+        rows=$((rows + 1))
+        if ((rows >= 200)); then
+            break
+        fi
     done
+    VARIABLES[x]=$previous_x
     
     echo -e "${GREEN}╚════════════════╩══════════════════════════╝${NC}"
     
@@ -3172,9 +3528,9 @@ solve_table() {
 # --- Inequality Solver ---
 solve_inequality() {
     echo -e "${CYAN}--- INEQUALITY SOLVER ---${NC}"
-    echo -e " [1] Linear (ax + b > 0)"
-    echo -e " [2] Quadratic (ax² + bx + c > 0)"
-    echo -e " [3] Absolute Value (|ax + b| > c)"
+    echo -e " [1] Linear (ax + b ? c)"
+    echo -e " [2] Quadratic (ax² + bx + c ? 0)"
+    echo -e " [3] Absolute Value (|ax + b| ? c)"
     read -p "Select type: " itype
     
     case $itype in
@@ -3184,29 +3540,35 @@ solve_inequality() {
             read -p "b: " b
             read -p "Operator (> < >= <=): " op
             read -p "c: " c
-            
             if ! is_num "$a" || ! is_num "$b" || ! is_num "$c"; then
                 echo -e "${RED}Invalid coefficients.${NC}"; return
             fi
-            
-            local rhs=$(awk "BEGIN { print $c - $b }")
-            if [[ $a -eq 0 ]]; then
-                if (( $(awk "BEGIN { print ($b $op $c) }") )); then
+            if [[ ! "$op" =~ ^(>|<|>=|<=)$ ]]; then
+                echo -e "${RED}Invalid comparison operator.${NC}"; return
+            fi
+            if is_zero "$a"; then
+                if compare_numeric "$b" "$op" "$c"; then
                     echo -e "${GREEN}Solution: All real numbers${NC}"
                 else
                     echo -e "${GREEN}Solution: No solution${NC}"
                 fi
                 return
             fi
-            
-            local sol
-            case $op in
-                ">")  [[ $a -gt 0 ]] && sol="x > $(format_result "$rhs/$a")" || sol="x < $(format_result "$rhs/$a")" ;;
-                "<")  [[ $a -gt 0 ]] && sol="x < $(format_result "$rhs/$a")" || sol="x > $(format_result "$rhs/$a")" ;;
-                ">=") [[ $a -gt 0 ]] && sol="x ≥ $(format_result "$rhs/$a")" || sol="x ≤ $(format_result "$rhs/$a")" ;;
-                "<=") [[ $a -gt 0 ]] && sol="x ≤ $(format_result "$rhs/$a")" || sol="x ≥ $(format_result "$rhs/$a")" ;;
-            esac
-            echo -e "${GREEN}Solution: $sol${NC}"
+            local boundary
+            boundary=$(awk -v a="$a" -v b="$b" -v c="$c" 'BEGIN { printf "%.17g", (c-b)/a }')
+            local solved_operator=$op
+            if ! is_positive "$a"; then
+                case "$op" in
+                    ">") solved_operator="<" ;;
+                    "<") solved_operator=">" ;;
+                    ">=") solved_operator="<=" ;;
+                    "<=") solved_operator=">=" ;;
+                esac
+            fi
+            local display_operator=$solved_operator
+            [[ "$display_operator" == ">=" ]] && display_operator="≥"
+            [[ "$display_operator" == "<=" ]] && display_operator="≤"
+            echo -e "${GREEN}Solution: x $display_operator $(format_result "$boundary")${NC}"
             ;;
         2)
             echo -e "Solve: ax² + bx + c ? 0"
@@ -3214,48 +3576,93 @@ solve_inequality() {
             read -p "b: " b
             read -p "c: " c
             read -p "Operator (> < >= <=): " op
-            
             if ! is_num "$a" || ! is_num "$b" || ! is_num "$c"; then
                 echo -e "${RED}Invalid coefficients.${NC}"; return
             fi
-            
-            local disc=$(awk "BEGIN { print ($b^2) - (4*$a*$c) }")
-            echo -e "${GRAY}Discriminant Δ = $(format_result "$disc")${NC}"
-            
-            if (( $(awk "BEGIN { print ($disc < 0) }") )); then
-                if [[ $a -gt 0 ]]; then
-                    [[ "$op" == ">" || "$op" == ">=" ]] && echo -e "${GREEN}Solution: All real numbers${NC}" || echo -e "${GREEN}Solution: No solution${NC}"
-                else
-                    [[ "$op" == "<" || "$op" == "<=" ]] && echo -e "${GREEN}Solution: All real numbers${NC}" || echo -e "${GREEN}Solution: No solution${NC}"
+            if [[ ! "$op" =~ ^(>|<|>=|<=)$ ]]; then
+                echo -e "${RED}Invalid comparison operator.${NC}"; return
+            fi
+            if is_zero "$a"; then
+                if is_zero "$b"; then
+                    if compare_numeric "$c" "$op" 0; then
+                        echo -e "${GREEN}Solution: All real numbers${NC}"
+                    else
+                        echo -e "${GREEN}Solution: No solution${NC}"
+                    fi
+                    return
                 fi
-            elif (( $(awk "BEGIN { print ($disc == 0) }") )); then
-                local root=$(awk "BEGIN { printf \"%.15g\", -$b / (2*$a) }")
+                local linear_root
+                linear_root=$(awk -v b="$b" -v c="$c" 'BEGIN { printf "%.17g", -c/b }')
+                local linear_operator=$op
+                if ! is_positive "$b"; then
+                    case "$op" in
+                        ">") linear_operator="<" ;;
+                        "<") linear_operator=">" ;;
+                        ">=") linear_operator="<=" ;;
+                        "<=") linear_operator=">=" ;;
+                    esac
+                fi
+                [[ "$linear_operator" == ">=" ]] && linear_operator="≥"
+                [[ "$linear_operator" == "<=" ]] && linear_operator="≤"
+                echo -e "${GREEN}Linear solution: x $linear_operator $(format_result "$linear_root")${NC}"
+                return
+            fi
+            local disc
+            disc=$(awk -v a="$a" -v b="$b" -v c="$c" 'BEGIN { printf "%.17g", b*b-4*a*c }')
+            echo -e "${GRAY}Discriminant Δ = $(format_result "$disc")${NC}"
+            if awk -v value="$disc" 'BEGIN { exit !(value < 0) }'; then
+                local sign_value=1
+                is_positive "$a" || sign_value=-1
+                if compare_numeric "$sign_value" "$op" 0; then
+                    echo -e "${GREEN}Solution: All real numbers${NC}"
+                else
+                    echo -e "${GREEN}Solution: No solution${NC}"
+                fi
+            elif is_zero "$disc"; then
+                local root
+                root=$(awk -v a="$a" -v b="$b" 'BEGIN { printf "%.17g", -b/(2*a) }')
                 echo -e "${GRAY}Double root at x = $(format_result "$root")${NC}"
-                case $op in
-                    ">")  echo -e "${GREEN}Solution: x ≠ $(format_result "$root")${NC}" ;;
-                    "<")  echo -e "${GREEN}Solution: No solution${NC}" ;;
-                    ">=") echo -e "${GREEN}Solution: All real numbers${NC}" ;;
-                    "<=") echo -e "${GREEN}Solution: x = $(format_result "$root")${NC}" ;;
-                esac
-            else
-                local x1=$(awk "BEGIN { printf \"%.15g\", (-$b - sqrt($disc)) / (2*$a) }")
-                local x2=$(awk "BEGIN { printf \"%.15g\", (-$b + sqrt($disc)) / (2*$a) }")
-                [[ $x1 -gt $x2 ]] && { local tmp=$x1; x1=$x2; x2=$tmp; }
-                echo -e "${GRAY}Roots: x₁ = $(format_result "$x1"), x₂ = $(format_result "$x2")${NC}"
-                
-                if [[ $a -gt 0 ]]; then
-                    case $op in
-                        ">")  echo -e "${GREEN}Solution: x < $(format_result "$x1") or x > $(format_result "$x2")${NC}" ;;
-                        "<")  echo -e "${GREEN}Solution: $(format_result "$x1") < x < $(format_result "$x2")${NC}" ;;
-                        ">=") echo -e "${GREEN}Solution: x ≤ $(format_result "$x1") or x ≥ $(format_result "$x2")${NC}" ;;
-                        "<=") echo -e "${GREEN}Solution: $(format_result "$x1") ≤ x ≤ $(format_result "$x2")${NC}" ;;
+                if is_positive "$a"; then
+                    case "$op" in
+                        ">") echo -e "${GREEN}Solution: x < $(format_result "$root") or x > $(format_result "$root")${NC}" ;;
+                        ">=") echo -e "${GREEN}Solution: All real numbers${NC}" ;;
+                        "<") echo -e "${GREEN}Solution: No solution${NC}" ;;
+                        "<=") echo -e "${GREEN}Solution: x = $(format_result "$root")${NC}" ;;
                     esac
                 else
-                    case $op in
-                        ">")  echo -e "${GREEN}Solution: $(format_result "$x2") < x < $(format_result "$x1")${NC}" ;;
-                        "<")  echo -e "${GREEN}Solution: x < $(format_result "$x2") or x > $(format_result "$x1")${NC}" ;;
-                        ">=") echo -e "${GREEN}Solution: $(format_result "$x2") ≤ x ≤ $(format_result "$x1")${NC}" ;;
-                        "<=") echo -e "${GREEN}Solution: x ≤ $(format_result "$x2") or x ≥ $(format_result "$x1")${NC}" ;;
+                    case "$op" in
+                        ">") echo -e "${GREEN}Solution: No solution${NC}" ;;
+                        ">=") echo -e "${GREEN}Solution: x = $(format_result "$root")${NC}" ;;
+                        "<") echo -e "${GREEN}Solution: x < $(format_result "$root") or x > $(format_result "$root")${NC}" ;;
+                        "<=") echo -e "${GREEN}Solution: All real numbers${NC}" ;;
+                    esac
+                fi
+            else
+                local x1 x2 tmp
+                x1=$(awk -v a="$a" -v b="$b" -v d="$disc" 'BEGIN { printf "%.17g", (-b-sqrt(d))/(2*a) }')
+                x2=$(awk -v a="$a" -v b="$b" -v d="$disc" 'BEGIN { printf "%.17g", (-b+sqrt(d))/(2*a) }')
+                if awk -v x1="$x1" -v x2="$x2" 'BEGIN { exit !(x1 > x2) }'; then
+                    tmp=$x1; x1=$x2; x2=$tmp
+                fi
+                echo -e "${GRAY}Roots: x₁ = $(format_result "$x1"), x₂ = $(format_result "$x2")${NC}"
+                local inside outside
+                inside="$(format_result "$x1") < x < $(format_result "$x2")"
+                outside="x < $(format_result "$x1") or x > $(format_result "$x2")"
+                local inside_closed="$(format_result "$x1") ≤ x ≤ $(format_result "$x2")"
+                local outside_closed="x ≤ $(format_result "$x1") or x ≥ $(format_result "$x2")"
+                if is_positive "$a"; then
+                    case "$op" in
+                        ">") echo -e "${GREEN}Solution: $outside${NC}" ;;
+                        ">=") echo -e "${GREEN}Solution: $outside_closed${NC}" ;;
+                        "<") echo -e "${GREEN}Solution: $inside${NC}" ;;
+                        "<=") echo -e "${GREEN}Solution: $inside_closed${NC}" ;;
+                    esac
+                else
+                    case "$op" in
+                        ">") echo -e "${GREEN}Solution: $inside${NC}" ;;
+                        ">=") echo -e "${GREEN}Solution: $inside_closed${NC}" ;;
+                        "<") echo -e "${GREEN}Solution: $outside${NC}" ;;
+                        "<=") echo -e "${GREEN}Solution: $outside_closed${NC}" ;;
                     esac
                 fi
             fi
@@ -3266,26 +3673,51 @@ solve_inequality() {
             read -p "b: " b
             read -p "c: " c
             read -p "Operator (> < >= <=): " op
-            
             if ! is_num "$a" || ! is_num "$b" || ! is_num "$c"; then
                 echo -e "${RED}Invalid coefficients.${NC}"; return
             fi
-            
-            if (( $(awk "BEGIN { print ($c < 0) }") )); then
-                [[ "$op" == ">" || "$op" == ">=" ]] && echo -e "${GREEN}Solution: All real numbers${NC}" || echo -e "${GREEN}Solution: No solution${NC}"
+            if [[ ! "$op" =~ ^(>|<|>=|<=)$ ]]; then
+                echo -e "${RED}Invalid comparison operator.${NC}"; return
+            fi
+            local absolute_b
+            absolute_b=$(awk -v b="$b" 'BEGIN { print b < 0 ? -b : b }')
+            if is_zero "$a"; then
+                if compare_numeric "$absolute_b" "$op" "$c"; then
+                    echo -e "${GREEN}Solution: All real numbers${NC}"
+                else
+                    echo -e "${GREEN}Solution: No solution${NC}"
+                fi
                 return
             fi
-            
-            local pos_case=$(awk "BEGIN { print ($c - $b) / $a }")
-            local neg_case=$(awk "BEGIN { print (-$c - $b) / $a }")
-            [[ $pos_case -gt $neg_case ]] && { local tmp=$pos_case; pos_case=$neg_case; neg_case=$tmp; }
-            
-            case $op in
-                ">")  echo -e "${GREEN}Solution: x < $(format_result "$pos_case") or x > $(format_result "$neg_case")${NC}" ;;
-                "<")  echo -e "${GREEN}Solution: $(format_result "$pos_case") < x < $(format_result "$neg_case")${NC}" ;;
-                ">=") echo -e "${GREEN}Solution: x ≤ $(format_result "$pos_case") or x ≥ $(format_result "$neg_case")${NC}" ;;
-                "<=") echo -e "${GREEN}Solution: $(format_result "$pos_case") ≤ x ≤ $(format_result "$neg_case")${NC}" ;;
-            esac
+            if awk -v c="$c" 'BEGIN { exit !(c < 0) }'; then
+                if [[ "$op" == ">" || "$op" == ">=" ]]; then
+                    echo -e "${GREEN}Solution: All real numbers${NC}"
+                else
+                    echo -e "${GREEN}Solution: No solution${NC}"
+                fi
+                return
+            fi
+            local root1 root2 temp
+            root1=$(awk -v a="$a" -v b="$b" -v c="$c" 'BEGIN { printf "%.17g", (-c-b)/a }')
+            root2=$(awk -v a="$a" -v b="$b" -v c="$c" 'BEGIN { printf "%.17g", (c-b)/a }')
+            if awk -v x1="$root1" -v x2="$root2" 'BEGIN { exit !(x1 > x2) }'; then
+                temp=$root1; root1=$root2; root2=$temp
+            fi
+            if is_zero "$c"; then
+                case "$op" in
+                    ">") echo -e "${GREEN}Solution: x ≠ $(format_result "$root1")${NC}" ;;
+                    ">=") echo -e "${GREEN}Solution: All real numbers${NC}" ;;
+                    "<") echo -e "${GREEN}Solution: No solution${NC}" ;;
+                    "<=") echo -e "${GREEN}Solution: x = $(format_result "$root1")${NC}" ;;
+                esac
+            else
+                case "$op" in
+                    ">") echo -e "${GREEN}Solution: x < $(format_result "$root1") or x > $(format_result "$root2")${NC}" ;;
+                    ">=") echo -e "${GREEN}Solution: x ≤ $(format_result "$root1") or x ≥ $(format_result "$root2")${NC}" ;;
+                    "<") echo -e "${GREEN}Solution: $(format_result "$root1") < x < $(format_result "$root2")${NC}" ;;
+                    "<=") echo -e "${GREEN}Solution: $(format_result "$root1") ≤ x ≤ $(format_result "$root2")${NC}" ;;
+                esac
+            fi
             ;;
         *) echo -e "${RED}Invalid option.${NC}" ;;
     esac

@@ -61,9 +61,14 @@ The system uses a cyberpunk-themed ASCII interface with dedicated navigation key
 3.  **Run calculator regression tests**:
     ```bash
     bash tests/test_calculator.sh
+    bash tests/test_equations.sh
     ```
 
 The `[D]` setting selects normal, scientific `e`, or `* 10^` display while `[E]` controls precision. `[4]` selects fixed, scientific, or normal number formatting; `[A]` changes the decimal mark, `[B]` toggles digit grouping, and `[C]` switches result cards between boxed and compact layouts. Decimal marks and digit grouping apply to displayed results.
+
+### Accessibility
+
+The calculator runs in the terminal, so its text size is controlled by the terminal emulator rather than by the script. In Git Bash's mintty terminal, hold **Ctrl** and scroll up to enlarge the text; this applies across all calculator menus and screens. Use the terminal's zoom controls in other terminal applications.
 
 ## 🕵️ Easter Eggs
 The system contains several hidden modes. Try typing these at the main prompt and they will appear
